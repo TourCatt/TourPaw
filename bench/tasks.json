@@ -1,0 +1,84 @@
+{
+  "_comment": "固定基准任务集：真实百炼 API + 现有 sim 场景（不操作真实鼠标键盘）。每阶段用同一份文件复测。say_parts 是按 450ms 间隔弹出的累积半句（模拟流式 ASR），最后一段即整句；speech_ms 用于给旧基线（没有 partial 事件）折算从开口起算的耗时。",
+  "tasks": [
+    {
+      "id": "short_open_notepad",
+      "kind": "short",
+      "say": "打开记事本",
+      "say_parts": ["打开", "打开记事本"],
+      "speech_ms": 900,
+      "sim": "testdata/sim/sim.json",
+      "state": "desktop",
+      "expect_final": "notepad",
+      "max_secs": 35
+    },
+    {
+      "id": "short_open_calc",
+      "kind": "short",
+      "say": "打开计算器",
+      "say_parts": ["打开", "打开计算器"],
+      "speech_ms": 900,
+      "sim": "testdata/sim/sim.json",
+      "state": "desktop",
+      "expect_final": "calc",
+      "max_secs": 35
+    },
+    {
+      "id": "short_open_chrome",
+      "kind": "short",
+      "say": "打开 Chrome 浏览器",
+      "say_parts": ["打开", "打开 Chrome", "打开 Chrome 浏览器"],
+      "speech_ms": 1350,
+      "sim": "testdata/sim/sim.json",
+      "state": "desktop",
+      "expect_final": "browser",
+      "max_secs": 40
+    },
+    {
+      "id": "short_click_send",
+      "kind": "short",
+      "say": "点击发送按钮",
+      "say_parts": ["点击", "点击发送", "点击发送按钮"],
+      "speech_ms": 1350,
+      "sim": "testdata/sim/sim.json",
+      "state": "chat",
+      "expect_final": "chat_sent",
+      "auto_confirm": true,
+      "max_secs": 40
+    },
+    {
+      "id": "mid_notepad_type",
+      "kind": "mid",
+      "say": "打开记事本，输入今天天气不错",
+      "say_parts": ["打开", "打开记事本，", "打开记事本，输入", "打开记事本，输入今天天气不错"],
+      "speech_ms": 1800,
+      "sim": "testdata/sim/sim.json",
+      "state": "desktop",
+      "expect_final": "notepad_text",
+      "max_secs": 50
+    },
+    {
+      "id": "mid_chrome_calendar",
+      "kind": "mid",
+      "say": "打开 Chrome，然后打开日历网页 calendar.google.com",
+      "say_parts": ["打开", "打开 Chrome", "打开 Chrome，然后", "打开 Chrome，然后打开日历网页", "打开 Chrome，然后打开日历网页 calendar.google.com"],
+      "speech_ms": 2250,
+      "sim": "testdata/sim/sim.json",
+      "state": "desktop",
+      "expect_final": "calendar",
+      "max_secs": 60
+    },
+    {
+      "id": "long_notepad_calc",
+      "kind": "long",
+      "say": "打开记事本，输入今天天气不错，然后打开计算器",
+      "say_parts": ["打开", "打开记事本，", "打开记事本，输入今天天气不错，", "打开记事本，输入今天天气不错，然后", "打开记事本，输入今天天气不错，然后打开计算器"],
+      "speech_ms": 2250,
+      "sim": "testdata/sim/sim.json",
+      "state": "desktop",
+      "expect_final": "calc",
+      "expect_step_contains": "type_text",
+      "max_secs": 75
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TourPaw",
+  "version": "0.1.0",
+  "identifier": "local.tourpaw.desktop",
+  "build": {
+    "frontendDist": "./web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TourPaw",
+        "width": 460,
+        "height": 640,
+        "minWidth": 420,
+        "minHeight": 520,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "visible": false,
+        "focus": false,
+        "skipTaskbar": false,
+        "center": true
+      },
+      {
+        "label": "hud",
+        "title": "TourPaw 状态栏",
+        "width": 600,
+        "height": 44,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "closable": false,
+        "minimizable": false,
+        "maximizable": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "copyright": "Copyright (c) 2026 Lenfaa; TourPaw fork contributors (MIT)",
+    "shortDescription": "TourPaw — voice and keyboard control for the Windows desktop (unofficial sayhand fork)",
+    "longDescription": "TourPaw is an unofficial MIT-licensed fork of Lenfaa/sayhand with a Tauri desktop GUI, HUD, and detour guards. It controls the Windows desktop with a vision model from voice or typed commands.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}

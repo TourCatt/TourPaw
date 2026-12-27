@@ -1,0 +1,335 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+}
+
+:root {
+  --radius: 0.75rem;
+  --app-bg: transparent;
+  --surface: rgba(255, 255, 255, 0.26);
+  --surface-strong: #f7f4fb;
+  --surface-soft: rgba(255, 255, 255, 0.18);
+  --border-subtle: rgba(255, 255, 255, 0.58);
+  --text-primary: #1c1c28;
+  --text-secondary: rgba(28, 28, 40, 0.68);
+  --text-muted: rgba(28, 28, 40, 0.5);
+  --accent-strong: #0a7d4f;
+  --accent-ink: #ffffff;
+  --radius-panel: 24px;
+  --radius-card: 16px;
+  --radius-bubble: 22px;
+  --glass-tint-alpha: 0.42;
+  --space-card: 10px;
+  --font-ui: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --background: #ffffff;
+  --foreground: #1c1c28;
+  --card: rgba(255, 255, 255, 0.42);
+  --card-foreground: #1c1c28;
+  --popover: #f7f4fb;
+  --popover-foreground: #1c1c28;
+  --primary: #0a7d4f;
+  --primary-foreground: #ffffff;
+  --secondary: rgba(28, 28, 40, 0.08);
+  --secondary-foreground: #1c1c28;
+  --muted: rgba(28, 28, 40, 0.08);
+  --muted-foreground: rgba(28, 28, 40, 0.68);
+  --accent: rgba(10, 125, 79, 0.12);
+  --accent-foreground: #0a7d4f;
+  --destructive: #c53a3a;
+  --destructive-foreground: #ffffff;
+  --border: rgba(255, 255, 255, 0.58);
+  --input: rgba(255, 255, 255, 0.34);
+  --ring: #0a7d4f;
+  --sidebar-ring: #0a7d4f;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100vh;
+  }
+  body {
+    @apply text-foreground;
+    background: transparent;
+    margin: 0;
+    overflow: hidden;
+    font-family: var(--font-ui);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  html.hud-window,
+  body.hud-window,
+  html.hud-window #root {
+    background: transparent !important;
+  }
+  input,
+  textarea {
+    user-select: text;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(28, 28, 40, 0.18);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* ---------- 主面板浅色毛玻璃（固定视觉规格） ---------- */
+.app-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: 24px;
+  overflow: hidden;
+  color: #1c1c28;
+  font-family: var(--font-ui);
+  background: rgba(255, 255, 255, var(--glass-tint-alpha, 0.42));
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 12px 40px rgba(60, 20, 90, 0.28);
+}
+.app-shell.glass-on {
+  background: rgba(255, 255, 255, var(--glass-tint-alpha, 0.42));
+}
+.app-shell.glass-off,
+.app-shell.glass-loading {
+  background: #f7f4fb;
+  border-color: rgba(28, 28, 40, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 12px 40px rgba(60, 20, 90, 0.22);
+}
+.app-shell.glass-off header[data-testid="titlebar"],
+.app-shell.glass-loading header[data-testid="titlebar"],
+.app-shell.is-dragging header[data-testid="titlebar"] {
+  background: #fbf9fe;
+  border-bottom-color: rgba(28, 28, 40, 0.1);
+}
+.app-shell.is-dragging {
+  background: #f7f4fb !important;
+}
+.app-shell.is-dragging * {
+  animation-play-state: paused !important;
+}
+.app-shell.is-dragging header[data-testid="titlebar"] {
+  background: #fbf9fe;
+  border-bottom-color: rgba(28, 28, 40, 0.1);
+}
+
+.panel {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 6px 18px rgba(60, 20, 90, 0.08);
+}
+.panel-soft {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+}
+.glass-off .panel,
+.app-shell.is-dragging .panel {
+  background: #ffffff;
+  border-color: rgba(28, 28, 40, 0.08);
+  box-shadow: 0 4px 14px rgba(60, 20, 90, 0.06);
+}
+.glass-off .panel-soft,
+.app-shell.is-dragging .panel-soft {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(28, 28, 40, 0.07);
+}
+
+.section-label {
+  color: rgba(28, 28, 40, 0.68);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.field-label {
+  color: rgba(28, 28, 40, 0.68);
+  font-size: 12px;
+}
+
+.primary-action {
+  background: #0a7d4f !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 6px 16px rgba(10, 125, 79, 0.22) !important;
+}
+.primary-action:hover {
+  background: #086a43 !important;
+}
+.secondary-action {
+  background: rgba(255, 255, 255, 0.36) !important;
+  color: #1c1c28 !important;
+  border: 1px solid rgba(255, 255, 255, 0.65) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7) !important;
+}
+.secondary-action:hover {
+  background: rgba(255, 255, 255, 0.52) !important;
+}
+.glass-off .secondary-action,
+.app-shell.is-dragging .secondary-action {
+  background: #ffffff !important;
+  border-color: rgba(28, 28, 40, 0.12) !important;
+}
+
+/* ---------- HUD 气泡弹性动画：transform/opacity 走 GPU ---------- */
+.hud-bubble {
+  transform-origin: var(--bubble-origin, left center);
+  will-change: transform, opacity;
+}
+.hud-bubble-enter {
+  opacity: 0;
+  transform: translate3d(var(--bubble-dx, 12px), 0, 0) scale(0.72);
+}
+.hud-bubble-pop {
+  animation: hud-bubble-pop 450ms cubic-bezier(0.2, 1.6, 0.35, 1) both;
+}
+.hud-bubble-out {
+  animation: hud-bubble-out 450ms cubic-bezier(0.2, 1.6, 0.35, 1) both;
+}
+@keyframes hud-bubble-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--bubble-dx, 12px), 0, 0) scale(0.72);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes hud-bubble-out {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--bubble-dx, 12px), 0, 0) scale(0.72);
+  }
+}
+
+/* HUD 实时背景模糊层：只对已抓取的桌面背景做 Chromium GPU blur */
+.hud-glass-backdrop {
+  position: absolute;
+  inset: -18px;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(18px) saturate(118%);
+  transform: translateZ(0) scale(1.05);
+  pointer-events: none;
+  will-change: transform, filter;
+}
+.hud-no-blur .hud-glass-backdrop {
+  display: none;
+}
+.hud-dragging .hud-glass-backdrop {
+  display: none;
+}
+.hud-glass-tint {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, var(--glass-tint-alpha, 0.42));
+  pointer-events: none;
+}
+
+.hud-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.hud-scroll::-webkit-scrollbar-thumb {
+  background: rgba(28, 28, 40, 0.2);
+  border-radius: 999px;
+}
+
+@keyframes hud-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(10, 125, 79, 0.28), 0 8px 22px rgba(60, 20, 90, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(10, 125, 79, 0), 0 8px 22px rgba(60, 20, 90, 0.25);
+  }
+}
+.hud-glow {
+  animation: hud-glow 1.6s ease-in-out infinite;
+}
+
+@keyframes hud-wave {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.hud-wave-bar {
+  animation: hud-wave 0.9s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-wave-bar,
+  .hud-glow {
+    animation: none;
+  }
+}

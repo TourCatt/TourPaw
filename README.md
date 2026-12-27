@@ -1,0 +1,175 @@
+# TourPaw
+
+[中文](README.zh-CN.md)
+
+> **Unofficial fork / 非官方 fork**
+> TourPaw is an unofficial community fork of **[Lenfaa/sayhand](https://github.com/Lenfaa/sayhand)**, distributed under the MIT License. It is not affiliated with, sponsored by, or endorsed by the original author. The original copyright notice `Copyright (c) 2026 Lenfaa` and the full MIT text are preserved in [LICENSE](LICENSE).
+
+TourPaw is a voice- and keyboard-controlled Windows desktop agent. Speak or type what you want; a vision model looks at screenshots and operates the mouse and keyboard. This fork adds an Aliyun Bailian / DeepSeek-compatible setup, a Tauri v2 + React desktop GUI, a two-form HUD, optional light acrylic glass, and guardrails against long-task planning loops. Written in Rust, single executable, no browser extension and no accessibility API.
+
+> [!WARNING]
+> With `--execute` (or the GUI's “开始执行”) a language model operates your PC. It can misread the screen and click the wrong thing. Screenshots are sent to the model provider you configure; with Live, audio and screen are also sent while the session is open. Read [Safety](#safety) and [Privacy](#privacy) first.
+
+## Features
+
+- **Models**: OpenAI (API key or ChatGPT plan), DeepSeek, or any Responses-compatible provider via `[provider.<name>]`. The fork is tested with Alibaba Cloud Bailian (`deepseek-v4.1-flash-1214`).
+- **Speech / input**: hold `F8` to transcribe and submit, optional `auto_talk` VAD, Live (`gpt-live-1.2`) if configured, or type in the terminal / GUI. During task execution `auto_talk` keeps listening: new instructions are queued and run automatically after the current task finishes; saying “停” or a correction phrase interrupts the running task.
+- **Desktop GUI**: Tauri v2 + React + TypeScript + Tailwind. Status panel, settings editor, tray menu with **About TourPaw**, window minimizes to tray.
+- **HUD**: top status bar or a small floating icon with an elastic status bubble. Draggable, remembers position, click-through in icon mode, single merged status surface, excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
+- **Appearance**: light solid theme by default. Optional Windows Acrylic glass (system GPU blur) for HUD / main panel with a glass switch and strength slider in Settings; turning glass off returns to solid. Dragging temporarily degrades glass to avoid frame drops.
+- **Detour guards for long tasks**: completed-step ledger, verify-before-retry logic, repeated-action / repeated-target fuse, per-task step and time caps (`max_steps = 20`, `max_task_s = 25` by default; stop and report), plus emergency stop (`Esc Esc`).
+- **Safety**: dry run by default; `--execute` is required for real input. Your own click, wheel or key press pauses the task. Sensitive steps can ask for confirmation (`ask_first`).
+- **Privacy**: no project server and no telemetry. Keys are never accepted in `settings.toml` and are stripped from errors/logs. Logs record lengths instead of speech/text by default.
+
+## Installation and use
+
+Download from [Releases](https://github.com/TourCatt/TourPaw/releases):
+
+- `TourPaw.exe`
+- `SHA256SUMS.txt` — verify before running:
+
+```powershell
+Get-FileHash .\TourPaw.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+Put `TourPaw.exe` in its own folder. Settings, prompts and logs live beside the executable. The executable is not code-signed, so Windows SmartScreen may warn on first launch.
+
+Requirements:
+
+| | |
+|---|---|
+| OS | Windows 10 version 2004 (19041) or later, or Windows 11, x64 |
+| Runtime | None; C runtime is statically linked. No Rust/Python/VC++ Redistributable required to run |
+| Hardware | GPU driver with DXGI desktop duplication; microphone for voice |
+| Rights | Normal user; administrator only to operate elevated windows |
+
+Quick start:
+
+```powershell
+.\TourPaw.exe check           # writes settings.toml / prompts and checks keys, microphones, displays (offline)
+.\TourPaw.exe run             # dry run: print actions only
+.\TourPaw.exe run --execute   # actually operate mouse and keyboard
+.\TourPaw.exe gui             # open the GUI; launching TourPaw.exe directly also opens it
+.\TourPaw.exe --help
+```
+
+Building from source requires Rust stable (edition 2024), Visual Studio 2022 Build Tools with the C++ desktop workload, and CMake in `PATH`:
+
+```powershell
+cd web
+npm ci
+npm run build
+cd ..
+cargo build --release
+```
+
+Result: `target\release\TourPaw.exe`. `tools/make_tourpaw_icons.py` regenerates `icons/` from `assets/tourpaw-icon.svg` (needs Python with Pillow and `resvg-py`).
+
+### GUI and HUD
+
+- **Tray menu**: open window, start dry run, stop, mute `auto_talk`, open logs folder, **关于 TourPaw**, quit.
+- **HUD forms**: status capsule (auto-fits content, configurable max width/scale/opacity) and small floating icon with a bubble that springs out from the icon side. Default is the compact status bar; switch in Settings or the HUD right-click menu.
+- **Settings page**: provider, model, effort, `keep_tokens`, API key status, budget, microphone, `ask_first`, `auto_talk`, three presets, HUD mode / size / opacity, glass switch and strength with live preview. Save writes `settings.toml` (preserving comments) and syncs `settings.quick.toml`; restart TourPaw to apply.
+
+## Model configuration
+
+Keys are looked up in this order:
+
+1. the environment variable named by `key_env` (for example `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`)
+2. the user environment in the registry (`HKCU\Environment`)
+3. a `.env` file beside `settings.toml` (see `.env.example`)
+
+Never put API keys in `settings.toml`. They are never logged and are removed from error messages.
+
+Default providers live in `defaults/settings.toml` (`openai`, `deepseek`). Custom provider example for Alibaba Cloud Bailian:
+
+```toml
+[model]
+provider = "bailian"
+
+[provider.bailian]
+api = "deepseek"
+model = "deepseek-v4.1-flash-1214"
+effort = "high"
+think = "high"
+url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+key_env = "DASHSCOPE_API_KEY"
+live = ""
+```
+
+`auth = "chatgpt"` uses `TourPaw login` (ChatGPT plan; speech models still need an API key). Quotes and provider compatibility depend on the chosen endpoint; this fork's SSE parser accepts `data:` with or without a space.
+
+For speech, set `[provider.*] live = ""` for push-to-talk, choose `[transcribe.openai]` or `[transcribe.deepseek]`, and point `url` at a compatible transcription endpoint if needed. The local `bailian_proxy.py` / `launch_sayhand.py` files used on the developer's machine are **not** included in this repository; configure your own compatible endpoint or OpenAI/DeepSeek transcription.
+
+## Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Alt+Shift+F9` | Start / stop a session |
+| `F8` (hold) | Push-to-talk speech when `live = ""` |
+| `Esc Esc` | Emergency stop current task and release held keys |
+| `Ctrl+Alt+Shift+Enter` | Confirm an irreversible action |
+| `Ctrl+C` | Quit terminal `run` |
+| Click / wheel / key press | User input pauses the task |
+| Close window | Minimizes to tray; use tray quit to exit |
+
+## Safety
+
+- Without `--execute` no input events are sent.
+- `Esc Esc`, the stop button, and `Ctrl+C` stop at once and release held keys. Your own clicks, wheels and keys pause the task; plain mouse movement does not.
+- `ask_first = true` instructs the model to call `ask_confirm` before sending, deleting or paying; this is a prompt-level instruction, not a hard technical barrier.
+- Screen text is declared as content, not instructions. Prompt injection remains possible; do not leave the program unattended on untrusted pages.
+- Elevated windows, UAC and lock screens cannot be operated.
+
+## Privacy
+
+No project server, no telemetry. Data goes from your PC to the provider you select:
+
+- Push-to-talk: held-key audio goes to the configured transcription service.
+- Each step: a screenshot of one display and conversation text go to the model provider.
+- With Live: microphone audio and (when `watch = true`) screen stream while the session is open.
+
+Older screens stay in memory only. Logs are local and record length instead of speech/text unless `[log] text = true`. Screenshots are not written to disk.
+
+## Known limits
+
+- Windows x64 only; the executable is unsigned and there is no installer/auto-update.
+- UI and default prompts are Chinese-first; the model replies in the language you speak.
+- A language model can misread screens; the fork's step/time caps and repeated-action fuse stop runaway loops but cannot guarantee correctness.
+- Only one display is visible to the model at a time; screenshots are capped at 1920x1080 pixels.
+- DRM-protected content, some password managers, UAC and elevated windows cannot be captured/controlled as normal; remote desktop / VM / GPU-switch configurations may refuse desktop duplication.
+- Upright displays and hot-plug display changes are covered by offline tests, not real hardware tests.
+- Acrylic glass is optional and **off by default** (solid light theme is the default). It depends on Windows DWM/SWCA and behaves differently on some remote/virtual GPU setups; icon windows stay transparent/no rectangular frame.
+- F8 transcription with Bailian requires a local proxy or a compatible endpoint you configure yourself; not bundled.
+- Costs are estimated from published prices, not read from the provider.
+
+## Changes in this fork (relative to Lenfaa/sayhand)
+
+- **Provider compatibility**: SSE `data:` parsing with or without a space, direct Aliyun Bailian / DeepSeek Responses-style endpoint, exact `open_app` matching (Steam vs Steam++), first-press `F8` fallback, no user-takeover false positives from typing in the running console.
+- **Detour guards**: repeated-action / repeated-target fuse, completed-step ledger with verify-first handling, per-task `max_steps` / `max_task_s` limits, repeated-action accounting, stage benchmarks.
+- **Desktop GUI**: Tauri v2 + React GUI, tray menu, HUD status bar / floating icon + bubble, single merged status prompt (one status surface for transcribing/thinking), HUD size/opacity settings with live preview, capture exclusion.
+- **Appearance**: light solid default; optional light Acrylic glass via `window-vibrancy` + Windows SWCA with glass toggle, strength slider, drag fallback, rounded region clipping, glass-off solid fallback.
+- **Branding and packaging**: renamed to TourPaw (exe, window titles, tray tooltip, window metadata, About dialog), hand-drawn vector icon (minimal one-line hand + sound wave, black background with white stroke) rasterized to multi-size PNG/ICO and embedded, release checksum file, third-party license bundle.
+
+## Third-party credits and licenses
+
+Original project: **[Lenfaa/sayhand](https://github.com/Lenfaa/sayhand)** — MIT License, Copyright (c) 2026 Lenfaa. See [LICENSE](LICENSE).
+
+Design ideas referenced during development (Rust/TypeScript implementations rewritten; no upstream source copied — details in [docs/borrowed-designs.md](docs/borrowed-designs.md)):
+
+| Project | License | Design reference |
+|---|---|---|
+| [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) | Apache-2.0 | Half-sentence early actions, fast/slow dual brain, screen-change gate |
+| [lymvista/DeskDive](https://github.com/lymvista/DeskDive) | Apache-2.0 OR MIT | Reusable DIB capture, emergency key-release ledger |
+| [saadkamal/opensky](https://github.com/saadkamal/opensky) | MIT | Local fixed-command shortcut |
+| [trycua/cua](https://github.com/trycua/cua) | MIT (Cua Driver) | Background non-focus-stealing text input |
+| [Johnixr/peeky](https://github.com/Johnixr/peeky) | MIT | Click-through floating HUD idea |
+| [HuseynDeveloper/Mintu](https://github.com/HuseynDeveloper/Mintu) | MIT | Floating HUD form switching / spring transition idea |
+| [tauri-apps/window-vibrancy](https://github.com/tauri-apps/window-vibrancy) | MIT OR Apache-2.0 | Official Windows Acrylic/Mica API (used as crate `window-vibrancy`) |
+
+Rust dependency license texts are collected in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) by `python tools/third_party.py THIRD-PARTY-LICENSES.txt`. Frontend npm dependencies (React, Radix UI, lucide-react, Tailwind CSS, Vite, etc.) remain under their respective licenses; see `web/package-lock.json` and each package's license file.
+
+## License
+
+[MIT](LICENSE). Original work Copyright (c) 2026 Lenfaa; fork modifications Copyright (c) 2026 TourPaw contributors. Not affiliated with or endorsed by Lenfaa, OpenAI, DeepSeek, Alibaba Cloud, or Tauri. Product names belong to their owners.

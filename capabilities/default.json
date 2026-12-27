@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "TourPaw 控制面板最小权限：只允许监听后端状态事件，所有窗口/文件/托盘操作都走 Rust 命令",
+  "windows": ["main", "hud"],
+  "permissions": ["core:event:default"]
+}

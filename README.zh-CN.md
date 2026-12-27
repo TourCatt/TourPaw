@@ -1,0 +1,175 @@
+# TourPaw
+
+[English](README.md)
+
+> **非官方 fork / Unofficial fork**
+> TourPaw 是 **[Lenfaa/sayhand](https://github.com/Lenfaa/sayhand)** 的非官方社区 fork，按 MIT 许可证分发，与原作者无隶属、赞助或背书关系。原版权声明 `Copyright (c) 2026 Lenfaa` 和完整 MIT 文本保留在 [LICENSE](LICENSE) 中。
+
+TourPaw 是一个用语音或键盘控制 Windows 桌面的工具。你说要做什么，视觉模型看屏幕截图并操作鼠标键盘。本 fork 增加了阿里云百炼 / DeepSeek 兼容配置、Tauri v2 + React 桌面 GUI、双形态 HUD、可选浅色亚克力毛玻璃，以及长任务防绕路护栏。Rust 编写，单 exe，不装浏览器插件，不依赖无障碍接口。
+
+> [!WARNING]
+> 加 `--execute`（或 GUI 的“开始执行”）后，语言模型会真实操作电脑，可能看错、点错。截图会发送给你配置的模型服务商；使用 Live 时，会话期间的声音和屏幕也会持续发送。请先阅读[安全](#安全)和[隐私](#隐私)。
+
+## 功能
+
+- **模型**：OpenAI（API key 或 ChatGPT 订阅）、DeepSeek，或通过 `[provider.<名称>]` 接入任意兼容 Responses 的服务。本 fork 实测阿里云百炼（`deepseek-v4.1-flash-1214`）。
+- **语音 / 输入**：按住 `F8` 转写提交；可选 `auto_talk` VAD；配置后可启用 Live（`gpt-live-1.2`）；也可在终端或 GUI 输入。任务执行期间 `auto_talk` 不关麦、持续监听：新指令自动排队并在当前任务完成后接着执行；说“停”或改口会立即打断当前任务。
+- **桌面 GUI**：Tauri v2 + React + TypeScript + Tailwind。控制面板、设置页、带 **关于 TourPaw** 的托盘菜单；关窗口最小化到托盘。
+- **HUD**：顶部状态胶囊或悬浮小图标 + 弹性状态气泡。可拖动、记忆位置、小图标点击穿透、同一时刻只显示一个合并的状态提示、截图排除（`WDA_EXCLUDEFROMCAPTURE`）。
+- **外观**：默认实色浅色主题；可选 Windows Acrylic 毛玻璃（系统 GPU 模糊），设置里有毛玻璃开关和强度滑杆，关闭回退实色；拖动时临时降级避免掉帧。
+- **长任务防绕路**：已完成步骤账本、verify 失败先判断目标是否达成、重复动作/同一目标熔断、单任务步数和时长上限（默认 `max_steps = 20`、`max_task_s = 25`，超限停止汇报）、`Esc Esc` 急停。
+- **安全**：默认只演练；必须 `--execute` 才发送输入。用户点击、滚轮或按键会暂停任务；敏感步骤可先确认（`ask_first`）。
+- **隐私**：项目无服务器、无遥测。`settings.toml` 不接受 key，key 不写日志并从错误信息中移除；日志默认只记长度不记语音/输入原文。
+
+## 安装使用
+
+从 [Releases](https://github.com/TourCatt/TourPaw/releases) 下载：
+
+- `TourPaw.exe`
+- `SHA256SUMS.txt` — 运行前核对校验值：
+
+```powershell
+Get-FileHash .\TourPaw.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+把 `TourPaw.exe` 放到单独目录，设置、提示词和日志都放在 exe 旁边。exe 未代码签名，首次启动 Windows SmartScreen 可能提示。
+
+运行要求：
+
+| | |
+|---|---|
+| 系统 | Windows 10 2004（19041）或更高版本，或 Windows 11，x64 |
+| 运行库 | 不需要；C 运行库已静态链接。运行无需 Rust / Python / VC++ Redistributable |
+| 硬件 | 显卡驱动支持 DXGI 桌面复制；语音需要麦克风 |
+| 权限 | 普通用户即可；操作以管理员身份运行的窗口才需要管理员权限 |
+
+快速开始：
+
+```powershell
+.\TourPaw.exe check           # 生成 settings.toml / prompts，检查 key、麦克风、显示器（不联网）
+.\TourPaw.exe run             # 演练：只打印动作
+.\TourPaw.exe run --execute   # 真实操作鼠标键盘
+.\TourPaw.exe gui             # 打开图形界面；直接双击 TourPaw.exe 也会打开
+.\TourPaw.exe --help
+```
+
+自己编译需要 Rust stable（edition 2024）、Visual Studio 2022 生成工具的“使用 C++ 的桌面开发”工作负载、PATH 中的 CMake：
+
+```powershell
+cd web
+npm ci
+npm run build
+cd ..
+cargo build --release
+```
+
+产物为 `target\release\TourPaw.exe`。`tools/make_tourpaw_icons.py` 可从 `assets/tourpaw-icon.svg` 重新生成 `icons/`（需要 Python、Pillow 和 `resvg-py`）。
+
+### GUI 与 HUD
+
+- **托盘菜单**：打开界面、开始（演练）、停止、auto_talk 静音、打开日志文件夹、**关于 TourPaw**、退出。
+- **HUD 形态**：状态胶囊（内容自动贴合宽度，可调最大宽度/缩放/透明度）或悬浮小图标（气泡从图标一侧弹性弹出）。默认紧凑状态栏；可在设置页或 HUD 右键菜单切换。
+- **设置页**：模型服务商、模型、effort、`keep_tokens`、API key 状态、预算、麦克风、`ask_first`、`auto_talk`、三档预设、HUD 形态/大小/透明度、毛玻璃开关与强度，支持实时预览。保存会写入 `settings.toml`（保留注释）并同步 `settings.quick.toml`，重启 TourPaw 生效。
+
+## 模型配置
+
+Key 查找顺序：
+
+1. `key_env` 指定的环境变量（如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`）
+2. 注册表中的用户环境变量（`HKCU\Environment`）
+3. `settings.toml` 同目录的 `.env` 文件（见 `.env.example`）
+
+不要把 API key 写进 `settings.toml`；key 不会写入日志，错误信息中也会去除。
+
+默认服务商见 `defaults/settings.toml`（`openai`、`deepseek`）。阿里云百炼自定义服务商示例：
+
+```toml
+[model]
+provider = "bailian"
+
+[provider.bailian]
+api = "deepseek"
+model = "deepseek-v4.1-flash-1214"
+effort = "high"
+think = "high"
+url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+key_env = "DASHSCOPE_API_KEY"
+live = ""
+```
+
+`auth = "chatgpt"` 使用 `TourPaw login`（ChatGPT 订阅；语音模型仍需 API key）。本 fork 的 SSE 解析兼容 `data:` 后有无空格两种格式。
+
+语音方面，把 `[provider.*] live = ""` 设为按住说话，选择 `[transcribe.openai]` 或 `[transcribe.deepseek]`，需要时把 `url` 指向兼容的转写服务。开发者机器上的 `bailian_proxy.py` / `launch_sayhand.py` **不包含在本仓库**，请自行配置兼容端点或使用 OpenAI / DeepSeek 转写。
+
+## 快捷键
+
+| 快捷键 | 作用 |
+|---|---|
+| `Ctrl+Alt+Shift+F9` | 开始 / 结束会话 |
+| `F8`（按住） | 未启用 Live 时按键说话 |
+| `Esc Esc` | 急停当前任务并释放按住的键 |
+| `Ctrl+Alt+Shift+Enter` | 确认不可撤销的动作 |
+| `Ctrl+C` | 退出终端 `run` |
+| 点击 / 滚轮 / 按键 | 用户输入暂停任务 |
+| 关闭窗口 | 最小化到托盘；退出用托盘菜单 |
+
+## 安全
+
+- 不加 `--execute` 不会发送输入事件。
+- `Esc Esc`、停止按钮和 `Ctrl+C` 会立即停止并释放按住的键。用户点击、滚轮和按键会暂停任务；单纯移动鼠标不会。
+- `ask_first = true` 会要求模型在发送、删除、付款前调用 `ask_confirm`；这是提示词约束，不是硬性技术拦截。
+- 屏幕文字被声明为内容而不是指令；提示词注入仍可能发生，不要在不可信页面上无人值守运行。
+- 无法操作管理员窗口、UAC 和锁屏。
+
+## 隐私
+
+项目无服务器、无遥测。数据只发往你选择的服务商：
+
+- 按住说话：按键期间的音频发送到配置的转写服务。
+- 每个步骤：一块屏幕的截图和对话文本发送到模型服务商。
+- 使用 Live 时：会话期间麦克风音频和（`watch = true` 时）屏幕流会持续发送。
+
+旧截图仅保存在内存。日志保存在本地，除非 `[log] text = true`，否则只记录长度不记录语音/输入原文。截图不落盘。
+
+## 已知限制
+
+- 仅 Windows x64；exe 未签名，无安装包、无自动更新。
+- 界面与默认提示词中文优先；模型跟随你说话的语言。
+- 模型可能看错屏幕；本 fork 的步数/时长上限和重复动作熔断能止损，但不能保证结果正确。
+- 模型同一时刻只能看一块屏幕；截图最多 1920x1080 像素。
+- DRM 内容、部分密码管理器、UAC 和管理员窗口无法按普通方式截取/操作；远程桌面 / 虚拟机 / 显卡切换环境可能无法桌面复制。
+- 竖屏和显示器热插拔只有离线测试，没有真机测试。
+- 毛玻璃是可选功能且**默认关闭**（默认实色浅色外观），依赖 Windows DWM/SWCA，在部分远程/虚拟 GPU 环境表现不同；小图标窗口保持透明无矩形框。
+- 百炼 F8 转写需要自行配置本地中转或兼容端点，仓库不内置。
+- 费用按公开价格估算，不是从服务商账单读取。
+
+## 本 fork 相对 Lenfaa/sayhand 的改动
+
+- **服务商兼容**：SSE `data:` 有无空格兼容、直连阿里云百炼 / DeepSeek Responses 风格端点、`open_app` 精确匹配（Steam 不误开 Steam++）、F8 首按兜底、终端/打字/点击不误触发用户接管暂停。
+- **防绕路护栏**：重复动作 / 同一目标熔断、已完成步骤账本与 verify 先判断目标是否达成、单任务 `max_steps` / `max_task_s` 上限、重复动作统计、分阶段基准。
+- **桌面 GUI**：Tauri v2 + React 界面、托盘菜单、HUD 状态栏 / 悬浮小图标 + 气泡、同一时刻单一合并状态提示（转写/在想不叠层）、HUD 大小/透明度实时预览、截图排除。
+- **外观**：默认实色浅色；可选浅色毛玻璃，基于 `window-vibrancy` + Windows SWCA，支持开关、强度滑杆、拖动临时降级、圆角区域裁剪和关闭实色回退。
+- **品牌与打包**：更名 TourPaw（exe、窗口标题、托盘提示、窗口属性、关于对话框），自绘矢量图标（极简一笔画手 + 声波，黑底白线）转多尺寸 PNG/ICO 嵌入 exe，Release 附校验值，补第三方许可证清单。
+
+## 第三方致谢与许可证
+
+原项目：**[Lenfaa/sayhand](https://github.com/Lenfaa/sayhand)** — MIT License，Copyright (c) 2026 Lenfaa。见 [LICENSE](LICENSE)。
+
+开发过程中参考的设计思路（均为 Rust / TypeScript 重写，未复制上游源码，详见 [docs/borrowed-designs.md](docs/borrowed-designs.md)）：
+
+| 项目 | 许可证 | 借鉴内容 |
+|---|---|---|
+| [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) | Apache-2.0 | 半句语音提前动作、快慢双脑、屏幕变化闸门 |
+| [lymvista/DeskDive](https://github.com/lymvista/DeskDive) | Apache-2.0 OR MIT | DIB 复用快速截图、急停按键释放账本 |
+| [saadkamal/opensky](https://github.com/saadkamal/opensky) | MIT | 本地固定指令短路 |
+| [trycua/cua](https://github.com/trycua/cua) | MIT（Cua Driver） | 后台不抢焦点文本输入 |
+| [Johnixr/peeky](https://github.com/Johnixr/peeky) | MIT | 点击穿透悬浮 HUD 思路 |
+| [HuseynDeveloper/Mintu](https://github.com/HuseynDeveloper/Mintu) | MIT | 悬浮形态切换 / 弹簧过渡思路 |
+| [tauri-apps/window-vibrancy](https://github.com/tauri-apps/window-vibrancy) | MIT OR Apache-2.0 | 官方 Windows Acrylic/Mica API（以 crate `window-vibrancy` 引入） |
+
+Rust 依赖的许可证全文由 `python tools/third_party.py THIRD-PARTY-LICENSES.txt` 汇总在 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)。前端 npm 依赖（React、Radix UI、lucide-react、Tailwind CSS、Vite 等）遵循各自许可证，见 `web/package-lock.json` 及各包许可证文件。
+
+## 许可证
+
+[MIT](LICENSE)。原始作品 Copyright (c) 2026 Lenfaa；fork 修改 Copyright (c) 2026 TourPaw contributors。与 Lenfaa、OpenAI、DeepSeek、阿里云、Tauri 无隶属或背书关系，产品名称归各自所有者。

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>TourPaw</title>
+  <desc>Minimal one-line hand with sound wave, white on black.</desc>
+  <rect width="1024" height="1024" rx="224" fill="#000000"/>
+  <g transform="translate(-26 0)" fill="none" stroke="#ffffff" stroke-width="42" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M288 530 V332 a32 32 0 0 1 64 0 V530"/>
+    <path d="M414 530 V292 a32 32 0 0 1 64 0 V530"/>
+    <path d="M226 530 V392 a32 32 0 0 0 -64 0 V600 C152 715 215 792 335 798 C435 804 525 775 600 742 C655 718 718 690 734 668 C744 654 733 640 716 646 C690 655 655 675 615 690 C592 698 572 704 556 700 C590 680 604 640 604 575 V322 a32 32 0 0 0 -64 0 V530"/>
+    <path d="M692 676 C714 665 716 590 734 586 C754 582 756 666 774 668 C794 670 802 532 822 468 C834 428 860 420 872 470 C886 532 872 706 894 728 C910 744 916 578 938 574 C954 570 960 624 970 644"/>
+  </g>
+</svg>

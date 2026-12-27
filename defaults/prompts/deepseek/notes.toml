@@ -1,0 +1,35 @@
+# Sentences added to a request in certain situations. Keys are fixed; "" sends nothing; a missing key uses the default.
+# {name} is replaced by the current value.
+
+# Live asked for planning first ([provider.*] think)
+think = "这件事要先弄清楚或者先计划一下。先把整条路想一遍，再把现在能做的都写出来；后面还有的，用 take_note 简短地记下计划。"
+
+# many actions without user input ([session] check_steps)
+long = "从用户上次对你说话到现在，你已经动手 {answers} 次，过了 {minutes} 分钟。"
+
+# several answers in a row without any mouse or keyboard action
+only_looking = "你最近 {answers} 次回答都没有动鼠标键盘。"
+
+# waiting for the screen
+waiting = "你已经等屏幕 {seconds} 秒了。"
+
+# checking its own annotations
+review = "你的标注画好了，这张截图上看得到。看一眼：有不对的就改；都对就 done。这一次只能画和写。"
+
+# the user clicked or typed while annotations were on screen
+clicked = "用户刚才自己动了手。看看做到哪一步了：还有下一步就接着标出来，标注对不上的挪一挪，用不着的擦掉。都合适就 wait for=step；事情办完了就收好标注，done。鼠标在用户手里，这一次只能画和写。"
+
+# the content below the annotations changed
+lost = "你的标注下面的画面变了。对不上的挪一挪或者重新标，用不着的擦掉。都合适就 wait for=step。这一次只能画和写。"
+
+# annotations left after the task ended
+tidy = "没有人说新的话。这一次只看你留在屏幕上的字：用户应该已经看过、也用不着了的，擦掉；还有用的留着。都要留就 wait for=user。"
+
+# Live noticed something on the screen
+watched = "没有人说新的话。一直看着屏幕的那位觉得，屏幕上的情况可能该做下一步了。不是的话：还有事情在进行就 wait for=screen，没有就 done。"
+
+# simple step after a successful action: batch what can be done from this new screenshot
+batch = "这一步做完后，如果这张新截图里还能确定接下来的 2–3 个小步骤（坐标都看得清、不需要等加载、而且都在同一个窗口里），请在这一次回答里一起写完（多个 function call 或 act.steps），程序会连续做完，省掉一次往返；如果后面要切换到别的程序或窗口，就先只做到这里并用 wait 看截图。如果清单上的事都已经做完、当前截图也符合要求，就直接 done 或 reply，不要再找动作。"
+
+# checklist finished and verified by screenshots: do not wander off looking for more work
+alldone = "清单里的步骤已全部完成，并且每一步都通过了执行后的截图核对。看看最新截图：如果没有明显错误（例如打开的是错的应用或目标没出现），就直接 reply 告诉用户已经完成，或直接 done；不要切换窗口、不要重做已完成步骤、也不要再找其他动作。"
