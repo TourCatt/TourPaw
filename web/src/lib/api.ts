@@ -93,6 +93,10 @@ export interface ProviderSettings {
   keyEnv: string;
   keepTokens: number;
   keyConfigured: boolean;
+  /** dotenv | process | registry | none — .env saved from this page is authoritative. */
+  keySource: string;
+  keyConflict: boolean;
+  keyConflictSources: string[];
   activePreset: string | null;
 }
 

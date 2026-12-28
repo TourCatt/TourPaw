@@ -1128,6 +1128,10 @@ struct ProviderSettings {
     key_env: String,
     keep_tokens: i64,
     key_configured: bool,
+    /// dotenv | process | registry | none — .env saved from the settings page is authoritative.
+    key_source: String,
+    key_conflict: bool,
+    key_conflict_sources: Vec<String>,
     active_preset: Option<String>,
 }
 
@@ -1318,7 +1322,7 @@ fn provider_details_for(file: &gs::SettingsFile, requested: &str, env_file: &Pat
     let url = existing_str("url").unwrap_or_else(|| preset.url.to_string());
     let key_env = existing_str("key_env").unwrap_or_else(|| default_key_env(kind, &actual));
     let keep_tokens = if existing { file.keep_tokens(&actual) } else { preset.keep_tokens };
-    let key_configured = Key::load(&key_env, env_file).is_ok();
+    let key_status = Key::inspect(&key_env, env_file);
     ProviderSettings {
         provider: actual,
         profile: kind.to_string(),
@@ -1328,7 +1332,10 @@ fn provider_details_for(file: &gs::SettingsFile, requested: &str, env_file: &Pat
         url,
         key_env,
         keep_tokens,
-        key_configured,
+        key_configured: key_status.configured,
+        key_source: key_status.source,
+        key_conflict: key_status.conflict,
+        key_conflict_sources: key_status.conflict_sources,
         active_preset: gs::matching_preset(&effort, keep_tokens).map(|p| p.key.to_string()),
     }
 }
@@ -2557,9 +2564,12 @@ mod tests {
         let settings = dir.join("settings.toml");
         let env_file = dir.join(".env");
         std::fs::write(&settings, include_str!("../defaults/settings.toml")).unwrap();
+        let provider = format!("my-proxy-{}", std::process::id());
+        let conflict_key_env = default_key_env("custom", &provider);
+        unsafe { std::env::set_var(&conflict_key_env, "stale-environment-value") };
         let payload = SettingsPayload {
             provider_kind: "custom".into(),
-            provider: "my-proxy".into(),
+            provider: provider.clone(),
             api: "openai".into(),
             model: "my-model".into(),
             effort: "max".into(),
@@ -2573,21 +2583,26 @@ mod tests {
         };
         apply_settings_payload(payload, &settings, &env_file).unwrap();
         let settings_text = std::fs::read_to_string(&settings).unwrap();
-        assert!(settings_text.contains("provider = \"my-proxy\""));
+        assert!(settings_text.contains(&format!("provider = \"{provider}\"")));
         assert!(settings_text.contains("api = \"openai\""));
         assert!(settings_text.contains("url = \"https://example.test/v1\""));
-        assert!(settings_text.contains("key_env = \"TOURPAW_MY_PROXY_API_KEY\""));
+        assert!(settings_text.contains(&format!("key_env = \"{conflict_key_env}\"")));
         assert!(!settings_text.contains("unit-test-secret-98765"));
         assert!(!settings_text.contains("api_key ="));
         let env_text = std::fs::read_to_string(&env_file).unwrap();
-        assert!(env_text.contains("TOURPAW_MY_PROXY_API_KEY=unit-test-secret-98765"));
+        assert!(env_text.contains(&format!("{conflict_key_env}=unit-test-secret-98765")));
         let file = gs::SettingsFile::load(&settings).unwrap();
         let detail = provider_details_for(&file, "custom", &env_file);
         assert_eq!(detail.profile, "custom");
-        assert_eq!(detail.provider, "my-proxy");
+        assert_eq!(detail.provider, provider);
         assert_eq!(detail.api, "openai");
         assert_eq!(detail.url, "https://example.test/v1");
         assert!(detail.key_configured);
+        assert_eq!(detail.key_source, "dotenv", "graphical save writes the authoritative .env key");
+        assert!(detail.key_conflict, "same-name process env var must be reported");
+        assert!(detail.key_conflict_sources.iter().any(|s| s == "process"), "{:?}", detail.key_conflict_sources);
+        assert!(Key::load(&conflict_key_env, &env_file).is_ok(), "the .env key remains usable despite the same-name process env var");
+        unsafe { std::env::remove_var(&conflict_key_env) };
         // 图形化三档保存到内置百炼：固定 deepseek 协议 + 百炼地址
         let bailian = SettingsPayload {
             provider_kind: "bailian".into(),

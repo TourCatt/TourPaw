@@ -38,7 +38,7 @@ export function mockSnapshot(selftest: string | null): Snapshot | null {
     micOn: true,
     error: null,
     fatal: null,
-    version: "0.3.0",
+    version: "0.3.1",
     hook: {
       keyboard: true,
       mouse: true,

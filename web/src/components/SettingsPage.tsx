@@ -34,6 +34,9 @@ interface FormState {
   autoTalk: boolean;
   keyConfigured: boolean;
   keyEnv: string;
+  keySource: string;
+  keyConflict: boolean;
+  keyConflictSources: string[];
   activePreset: string | null;
 }
 
@@ -134,6 +137,9 @@ function profileToForm(d: ProviderSettings, base: FormState): FormState {
     keepTokens: String(d.keepTokens),
     keyConfigured: d.keyConfigured,
     keyEnv: d.keyEnv,
+    keySource: d.keySource,
+    keyConflict: d.keyConflict,
+    keyConflictSources: d.keyConflictSources ?? [],
     activePreset: d.activePreset,
   };
 }
@@ -155,8 +161,23 @@ function fromView(view: SettingsView): FormState {
     autoTalk: view.autoTalk,
     keyConfigured: d.keyConfigured,
     keyEnv: d.keyEnv,
+    keySource: d.keySource,
+    keyConflict: d.keyConflict,
+    keyConflictSources: d.keyConflictSources ?? [],
     activePreset: d.activePreset,
   };
+}
+
+function keySourceLabel(source: string): string {
+  if (source === "dotenv") return ".env（权威）";
+  if (source === "process") return "进程环境变量";
+  if (source === "registry") return "用户环境变量（注册表）";
+  return "未配置";
+}
+
+function keyConflictSourcesLabel(sources: string[]): string {
+  const labels = sources.map((s) => (s === "registry" ? "用户环境变量（注册表）" : s === "process" ? "进程环境变量" : s));
+  return labels.length ? labels.join("、") : "同名环境变量";
 }
 
 const inputCls = "h-8 border-white/55 bg-white/25 text-[12px] text-[#1c1c28] placeholder:text-[rgba(28,28,40,0.52)]";
@@ -288,7 +309,7 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
   const changeProvider = async (kind: ProviderKind) => {
     if (!form || kind === form.providerKind) return;
     const previous = form;
-    setForm({ ...form, providerKind: kind, customName: kind === "custom" ? form.customName || "custom" : "" });
+    setForm({ ...form, providerKind: kind, customName: kind === "custom" ? form.customName || "custom" : "", keyConflict: false, keyConflictSources: [] });
     setApiKeyInput("");
     setTestResult(null);
     setLoadingProvider(true);
@@ -338,10 +359,17 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
         keyEnv: effectiveKeyEnv || null,
         apiKey: apiKeyInput.trim() ? apiKeyInput.trim() : null,
       });
-      setTestResult({
-        ok: true,
-        message: `连接成功 · HTTP ${r.status} · ${r.latencyMs} ms${r.message ? ` · ${r.message}` : ""}`,
-      });
+      setTestResult(
+        r.ok
+          ? {
+              ok: true,
+              message: `连接成功 · HTTP ${r.status} · ${r.latencyMs} ms${r.message ? ` · ${r.message}` : ""}`,
+            }
+          : {
+              ok: false,
+              message: `连接失败 · HTTP ${r.status} · ${r.latencyMs} ms · ${r.message || "服务返回错误"}`,
+            },
+      );
     } catch (e) {
       setTestResult({ ok: false, message: String(e) });
     } finally {
@@ -400,7 +428,12 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       });
       setApiKeyInput("");
       setTestResult(null);
-      onSaved(next, `已保存${typedKey ? "（API Key 已写入 .env）" : ""}${next.quickExists ? "，settings.quick.toml 已同步" : ""}；重启 TourPaw 后生效`);
+      const conflictNote = next.details.keyConflict
+        ? next.details.keySource === "dotenv"
+          ? "；检测到同名环境变量，已优先使用 .env 中的 key"
+          : "；检测到同名环境变量，当前仍来自环境变量"
+        : "";
+      onSaved(next, `已保存${typedKey ? "（API Key 已写入 .env）" : ""}${conflictNote}${next.quickExists ? "，settings.quick.toml 已同步" : ""}；重启 TourPaw 后生效`);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -714,6 +747,9 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
               <Badge variant="outline" data-testid="key-status" title="只显示是否配置，永不显示明文" className={cn("h-5 shrink-0 rounded-md px-1.5 text-[10.5px] font-medium", form.keyConfigured || apiKeyInput.trim() ? "border-[#0a7d4f]/35 bg-[#0a7d4f]/10 text-[#0a7d4f]" : "border-amber-500/30 bg-amber-400/15 text-amber-700")}>
                 {form.keyConfigured ? "已配置" : apiKeyInput.trim() ? "待保存" : "未配置"}
               </Badge>
+              <span data-testid="key-source" className="truncate text-[10px] text-[rgba(28,28,40,0.56)]" title="设置页保存的 .env key 是权威来源，重启后优先于同名环境变量">
+                来源：{keySourceLabel(form.keySource)}
+              </span>
             </div>
             <Button variant="outline" size="sm" className="secondary-action h-6 shrink-0 px-1.5 text-[10px]" onClick={() => void api.openFolder("env").catch((e) => setError(String(e)))} title="打开 .env 所在文件夹（不会显示 Key）">
               <FolderOpen className="size-3" />打开 .env 目录
@@ -731,8 +767,19 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
             placeholder={form.keyConfigured ? "已保存（留空保持不变，输入新 key 可覆盖）" : "粘贴 API key（保存到 .env）"}
           />
           <div className="text-[10px] leading-relaxed text-[rgba(28,28,40,0.56)]">
-            Key 只保存到 <span className="font-mono text-[rgba(28,28,40,0.72)]">{effectiveKeyEnv}</span>（.env 或环境变量），不写入 settings.toml、不显示明文、不写日志；密码框留空不会改动已保存的 Key。
+            设置页保存的 Key 只写入 <span className="font-mono text-[rgba(28,28,40,0.72)]">{effectiveKeyEnv}</span>（.env，权威来源，重启后优先于同名环境变量），不写入 settings.toml、不显示明文、不写日志；密码框留空不会改动已保存的 Key。
           </div>
+          {form.keyConflict && (
+            <div data-testid="key-env-conflict" className="flex items-start gap-1.5 rounded-xl border border-amber-500/35 bg-amber-400/15 px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-800">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 break-words">
+                检测到同名环境变量 <span className="font-mono font-semibold">{effectiveKeyEnv}</span>（{keyConflictSourcesLabel(form.keyConflictSources)}）。
+                {form.keySource === "dotenv"
+                  ? " 图形化保存的 .env key 是权威来源，重启后优先于该环境变量；留空不会改动已保存 key，也不会修改系统环境变量。"
+                  : " 当前正在使用该环境变量；在设置页输入新 key 并保存后会写入 .env，重启后优先于它。"}
+              </span>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" data-testid="btn-test-connection" className="secondary-action h-8 flex-1 text-[11.5px] font-medium" disabled={testing || saving || loadingProvider} onClick={() => void testConnection()}>
@@ -908,7 +955,7 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       <section className="panel space-y-2 p-3" data-testid="update-card">
         <div className="flex items-center justify-between gap-2">
           <div className="section-label">软件更新（Tauri updater · GitHub Release）</div>
-          <span className="text-[10px] font-mono text-[rgba(28,28,40,0.56)]">v{snap?.version ?? "0.3.0"}</span>
+          <span className="text-[10px] font-mono text-[rgba(28,28,40,0.56)]">v{snap?.version ?? "0.3.1"}</span>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" data-testid="btn-check-update" className="secondary-action h-8 flex-1 text-[11.5px]" disabled={updateChecking || updating} onClick={() => void checkForUpdate()}>
@@ -943,7 +990,7 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
         </Button>
       </div>
       <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]" title={view.settingsPath}>API 设置的保存按钮在上方卡片内：写入 settings.toml（保留注释）与 .env（仅 Key），重启 TourPaw 后生效，不影响当前会话。</div>
-      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v0.3.0 · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
+      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v{snap?.version ?? "0.3.1"} · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
     </div>
   );
 }

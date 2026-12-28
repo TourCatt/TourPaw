@@ -65,19 +65,45 @@ pub async fn probe(url: &str, model: &str, effort: &str, key: &Key) -> Result<Pr
     }
     let text = resp.text().await.unwrap_or_default();
     let clean = key.redact(&text);
-    let parsed: serde_json::Value = serde_json::from_str(&clean).unwrap_or_default();
-    let message = if parsed.get("error").is_some() && parsed.get("id").is_none() {
-        format!("服务返回错误：{}", clean.chars().take(300).collect::<String>())
-    } else {
-        "认证与接口可达".to_string()
+    let short: String = clean.chars().take(300).collect();
+    let parsed: serde_json::Value = match serde_json::from_str(&clean) {
+        Ok(value) => value,
+        Err(_) => {
+            return Ok(ProbeResult {
+                ok: false,
+                status: status.as_u16(),
+                latency_ms,
+                model: model.to_string(),
+                endpoint,
+                message: format!("服务返回的不是有效 JSON：{}", short.trim()),
+            });
+        }
     };
+    // Some gateways answer HTTP 200 with an error object (or a failed response envelope); never report that as ok.
+    let failed_envelope = parsed.get("status").and_then(|v| v.as_str()).is_some_and(|s| matches!(s, "failed" | "cancelled"));
+    if parsed.get("error").is_some_and(|e| !e.is_null()) || failed_envelope {
+        let detail = parsed
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .map(|s| key.redact(s))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| short.trim().to_string());
+        return Ok(ProbeResult {
+            ok: false,
+            status: status.as_u16(),
+            latency_ms,
+            model: model.to_string(),
+            endpoint,
+            message: format!("服务返回错误（HTTP {}）：{}", status.as_u16(), detail.chars().take(300).collect::<String>()),
+        });
+    }
     Ok(ProbeResult {
         ok: true,
         status: status.as_u16(),
         latency_ms,
         model: model.to_string(),
         endpoint,
-        message,
+        message: "认证与接口可达".to_string(),
     })
 }
 
@@ -145,5 +171,44 @@ mod tests {
         assert!(err.contains("HTTP 401"), "{err}");
         assert!(!err.contains("secret-test-key") && !err.contains("sk-1234567890"), "{err}");
         assert!(probe("ftp://example.test", "m", "low", &key).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn probe_http_200_with_error_json_is_not_reported_as_ok() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = "{\"error\":{\"message\":\"invalid model secret-test-key sk-1234567890\"}}";
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let key = Key::parse("test key", "secret-test-key").unwrap();
+        let out = probe(&format!("http://{addr}"), "test-model", "low", &key).await.unwrap();
+        assert_eq!(out.status, 200);
+        assert!(!out.ok, "HTTP 200 with an error envelope must not be treated as success: {out:?}");
+        assert!(out.message.contains("服务返回错误"), "{}", out.message);
+        assert!(!format!("{out:?}").contains("secret-test-key") && !out.message.contains("sk-1234567890"), "{out:?}");
+    }
+
+    #[tokio::test]
+    async fn probe_http_200_with_html_or_non_json_is_not_reported_as_ok() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = "<html><body>gateway ok</body></html>";
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let key = Key::parse("test key", "secret-test-key").unwrap();
+        let out = probe(&format!("http://{addr}"), "test-model", "low", &key).await.unwrap();
+        assert_eq!(out.status, 200);
+        assert!(!out.ok, "HTTP 200 with non-JSON body must not be treated as success: {out:?}");
+        assert!(out.message.contains("不是有效 JSON"), "{}", out.message);
     }
 }

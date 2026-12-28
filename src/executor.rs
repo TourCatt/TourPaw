@@ -1410,24 +1410,46 @@ mod tests {
         let mut r = rig(Speed::Fast);
         let (store, on) = (r.store.clone(), Arc::new(std::sync::atomic::AtomicBool::new(true)));
         let bar = Arc::new(AtomicU8::new(200));
-        let (going, shade) = (on.clone(), bar.clone());
+        let ready = Arc::new(AtomicBool::new(false));
+        let (going, shade, warm) = (on.clone(), bar.clone(), ready.clone());
         let h = std::thread::spawn(move || {
+            // A long non-repeating colour ramp instead of two alternating ones: a 215 ms wait can no longer
+            // land on an even number of pushes and accidentally match the basis frame again.
+            let started = Instant::now();
             for i in 0u32.. {
                 if !going.load(Ordering::Relaxed) {
                     break;
                 }
-                let mut f = flat(800, 600, if i % 2 == 0 { 10 } else { 120 });
+                let bg = 10u8.wrapping_add((i as u8).wrapping_mul(61));
+                let mut f = flat(800, 600, bg);
                 crate::frame::tests::paint(&mut f, Rect { x0: 0, y0: 0, x1: 800, y1: 128 }, shade.load(Ordering::Relaxed));
                 store.push(f);
+                // Enough pushed frames for the restless-tile history to be populated before the test starts.
+                if i >= 23 && started.elapsed() >= Duration::from_millis(600) {
+                    warm.store(true, Ordering::Release);
+                }
                 nap(30);
             }
         });
-        nap(1000);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !ready.load(Ordering::Acquire) && Instant::now() < deadline {
+            nap(5);
+        }
+        assert!(ready.load(Ordering::Acquire), "moving-frame producer did not warm up");
         let mut n = 0;
         for _ in 0..6 {
             r.basis.frame = r.store.latest().unwrap();
             // the time the model takes
             nap(215);
+            // Normally one frame is more than enough; under extreme scheduler starvation wait for the next push.
+            let wait_until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < wait_until {
+                let Some(now) = r.store.latest() else { break };
+                if r.store.region_changed(&r.basis.frame, &now, Rect::around(400, 400, REGION.0, REGION.1)) {
+                    break;
+                }
+                nap(5);
+            }
             let o = r.outcome(Action::Click { x: 400, y: 400 });
             assert!(matches!(o.kind, Kind::Done { .. }), "{:?}", o.kind);
             n += o.drifted as u32;

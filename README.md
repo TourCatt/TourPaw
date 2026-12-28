@@ -83,17 +83,17 @@ Open TourPaw → **Settings** → **Model & API (graphical)**:
 
 1. **Provider**: choose **Bailian (Aliyun)**, **DeepSeek**, **OpenAI**, or **Custom**. The three presets fill in default model, base URL, effort and key variable name; for Custom enter a provider name and choose protocol `openai` or `deepseek`.
 2. Adjust **Model**, **URL**, **keep_tokens**, and pick one of the three **effort tiers** (Fast `none` / Balanced `low` / Deep `max`).
-3. Paste the key into the **API Key** password field (never echoed in plain text; leave blank when already configured to keep it). The UI shows the target variable, e.g. `DASHSCOPE_API_KEY` for Bailian or `TOURPAW_<NAME>_API_KEY` for Custom.
-4. Click **Test connection**: sends a minimal Responses API request using the current form's URL, model and key, then shows the HTTP status and latency. Failures are redacted and never include the key.
+3. Paste the key into the **API Key** password field (never echoed in plain text; leave blank when already configured to keep it). The UI shows the target variable, e.g. `DASHSCOPE_API_KEY` for Bailian or `TOURPAW_<NAME>_API_KEY` for Custom, plus the effective key source. If a same-name variable already exists in the process or user environment, an amber conflict banner appears: the `.env` key saved here is authoritative and wins after restart.
+4. Click **Test connection**: sends a minimal Responses API request using the current form's URL, model and key, then shows the HTTP status and latency. HTTP 200 with an error JSON envelope (or a non-JSON body) is shown as a failure; failures are redacted and never include the key.
 5. Click **Save**: `settings.toml` receives only non-secret fields (`provider`, `api`, `auth = "api_key"`, `model`, `effort`, `url`, `key_env`, …); the API key is written to `.env` beside `settings.toml` (e.g. `DASHSCOPE_API_KEY=...`). Restart TourPaw to apply.
 
-Manual `settings.toml` editing still works (graphical save preserves comments). Key lookup order is unchanged:
+Manual `settings.toml` editing still works (graphical save preserves comments). Key lookup order (authoritative first):
 
-1. the environment variable named by `key_env` (for example `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`)
-2. the user environment in the registry (`HKCU\Environment`)
-3. a `.env` file beside `settings.toml` (see `.env.example`)
+1. a `.env` file beside `settings.toml` (see `.env.example`) — the key saved by the graphical settings page
+2. the process environment variable named by `key_env` (for example `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`)
+3. the user environment in the registry (`HKCU\Environment`)
 
-API keys are never stored in `settings.toml`, never displayed in plain text, and never logged; errors and connection-test output are redacted. Saving a new key updates only its line in `.env` and keeps other entries. If the same variable already exists in the process/user environment, that value still wins according to the lookup order above.
+API keys are never stored in `settings.toml`, never displayed in plain text, and never logged; errors and connection-test output are redacted. Saving a new key updates only its line in `.env` and keeps other entries. If a same-name process/user environment variable exists, the UI reports the conflict, and the key in `.env` still takes precedence after restart; leaving the password field blank changes neither `.env` nor the system environment.
 
 Default providers live in `defaults/settings.toml` (`openai`, `deepseek`). Alibaba Cloud Bailian also works as a custom provider (selecting Bailian in the GUI generates equivalent fields):
 
@@ -192,6 +192,7 @@ Older screens stay in memory only. Logs are local and record length instead of s
 - **Appearance**: light solid default; optional light Acrylic glass via `window-vibrancy` + Windows SWCA with glass toggle, strength slider, drag fallback, rounded region clipping, glass-off solid fallback.
 - **Branding and packaging**: renamed to TourPaw (exe, window titles, tray tooltip, window metadata, About dialog), hand-drawn vector icon (minimal one-line hand + sound wave, black background with white stroke) rasterized to multi-size PNG/ICO and embedded, release checksum file, third-party license bundle.
 - **Core fluency (v0.3.0)**: (1) the floating icon stays draggable while its bubble is open (dragging collapses the bubble); (2) auto-listening stays on during task execution — follow-up instructions queue, show a bubble, and run automatically after the current task, including split "then/by the way" local clauses; "stop/correction" interrupts immediately; (3) graphical API configuration remains available; (4) full-duplex barge-in — a stop/correction signal in a partial utterance interrupts the running action before the final transcript and before the ambient gate; (5) local fast lane — open app, scroll and fixed hotkeys execute locally in milliseconds for every provider without asking the model; (6) local SenseVoice offline Chinese recognition; (7) dangerous-click preview — `ask_confirm(x, y)` rings the target in red before confirmation; (8) inter-step prefetch — the next JPEG is encoded in the background while an action runs or the screen settles; (9) Tauri updater wired to GitHub Release with minisign signature verification; (10) REA analysis attempted and Freefall/OpenSky timing cross-checked in source (REA capability limits recorded honestly; ideas only, no code copied).
+- **v0.3.1 fixes**: a key saved from the graphical settings page (`.env`) is now authoritative over same-name process/registry environment variables, and the UI reports same-name environment conflicts without ever exposing the key; the key path is verified by saving, restarting and actually calling the API; Test connection now treats HTTP 200 error JSON and non-JSON bodies as failures; the flaky moving-target executor timing test was stabilized without weakening its assertion.
 
 ## Third-party credits and licenses
 
@@ -203,7 +204,6 @@ Design ideas referenced during development (Rust/TypeScript implementations rewr
 |---|---|---|
 | [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) | Apache-2.0 | Half-sentence early actions, fast/slow dual brain, screen-change gate |
 | [lymvista/DeskDive](https://github.com/lymvista/DeskDive) | Apache-2.0 OR MIT | Reusable DIB capture, emergency key-release ledger |
-| [saadkamal/opensky](https://github.com/saadkamal/opensky) | MIT | Local fixed-command shortcut |
 | [trycua/cua](https://github.com/trycua/cua) | MIT (Cua Driver) | Background non-focus-stealing text input |
 | [Johnixr/peeky](https://github.com/Johnixr/peeky) | MIT | Click-through floating HUD idea |
 | [HuseynDeveloper/Mintu](https://github.com/HuseynDeveloper/Mintu) | MIT | Floating HUD form switching / spring transition idea |

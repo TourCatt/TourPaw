@@ -1,7 +1,9 @@
-//! API keys: the environment of the process, then the user's environment in the registry, then a .env file beside the settings.
+//! API keys: a `.env` file beside the settings (where the graphical settings page saves keys) is the authoritative source,
+//! then the process environment, then the user's environment in the registry.
 //! A key lives only in memory. The type has no Debug/Display, so it cannot end up in a log by accident.
 use anyhow::{Context, Result, bail};
 use reqwest::header::HeaderValue;
+use serde::Serialize;
 use std::path::Path;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{HSTRING, w};
@@ -9,16 +11,71 @@ use windows::core::{HSTRING, w};
 #[derive(Clone)]
 pub struct Key(String);
 
+/// Where a key comes from and whether a same-name environment variable exists.
+/// Contains no key material, so it is safe to expose to the settings page and logs.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyStatus {
+    pub configured: bool,
+    /// `dotenv`, `process`, `registry`, or `none`.
+    pub source: String,
+    /// True when a non-empty same-name variable exists in the process or user environment.
+    pub conflict: bool,
+    /// `process` and/or `registry`.
+    pub conflict_sources: Vec<String>,
+}
+
 impl Key {
-    /// `name`: the variable it is in. `env_file`: where to look for it last; the file may be missing.
+    /// `name`: the variable it is in. `env_file`: where to look for it first; the file may be missing.
+    /// A key saved by the graphical settings page (`env_file`) wins over same-name environment variables.
     pub fn load(name: &str, env_file: &Path) -> Result<Self> {
         let set = |v: &String| !v.trim().is_empty();
-        let found = match std::env::var(name).ok().filter(set).or_else(|| from_registry(name).filter(set)) {
-            Some(v) => Some(v),
-            None if env_file.exists() => in_file(&crate::prompts::read_text(env_file)?, name).filter(set),
-            None => None,
+        let from_file = if env_file.exists() { in_file(&crate::prompts::read_text(env_file)?, name).filter(set) } else { None };
+        let found = match from_file.or_else(|| std::env::var(name).ok().filter(set)).or_else(|| from_registry(name).filter(set)) {
+            Some(v) => v,
+            None => {
+                bail!(
+                    "缺少 {name}：在设置页保存 API key，或写入 {} / 设置同名环境变量",
+                    env_file.display()
+                )
+            }
         };
-        Self::from(name, &found.with_context(|| format!("缺少 {name}：设置同名环境变量，或写入 {}", env_file.display()))?)
+        Self::from(name, &found)
+    }
+
+    /// Inspect the effective key source and detect same-name environment variables, without exposing values.
+    pub fn inspect(name: &str, env_file: &Path) -> KeyStatus {
+        let set = |v: &String| !v.trim().is_empty();
+        let from_file = env_file.exists()
+            && crate::prompts::read_text(env_file)
+                .ok()
+                .and_then(|text| in_file(&text, name))
+                .filter(set)
+                .is_some();
+        let from_process = std::env::var(name).ok().filter(set).is_some();
+        let from_user_env = from_registry(name).filter(set).is_some();
+        let (source, configured) = if from_file {
+            ("dotenv", true)
+        } else if from_process {
+            ("process", true)
+        } else if from_user_env {
+            ("registry", true)
+        } else {
+            ("none", false)
+        };
+        let mut conflict_sources = Vec::new();
+        if from_process {
+            conflict_sources.push("process".to_string());
+        }
+        if from_user_env {
+            conflict_sources.push("registry".to_string());
+        }
+        KeyStatus {
+            configured,
+            source: source.to_string(),
+            conflict: !conflict_sources.is_empty(),
+            conflict_sources,
+        }
     }
 
     fn from(name: &str, s: &str) -> Result<Self> {
@@ -158,5 +215,35 @@ mod tests {
         assert!(text2.contains(&format!("{name}=new-456")));
         assert!(Key::save_to_env(name, &path, "bad key with space").is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn gui_saved_dotenv_key_wins_over_same_name_environment_and_reports_conflict() {
+        let tag = format!("{}-{}", std::process::id(), crate::wincrypt::random::<4>().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let name = format!("TOURPAW_TEST_AUTH_KEY_{tag}");
+        let path = std::env::temp_dir().join(format!("tourpaw-env-auth-{tag}.env"));
+        Key::save_to_env(&name, &path, "dotenv-secret-value").unwrap();
+        let clean = Key::inspect(&name, &path);
+        assert!(clean.configured);
+        assert_eq!(clean.source, "dotenv");
+        assert!(!clean.conflict, "no same-name env var yet");
+        assert_eq!(Key::load(&name, &path).ok().unwrap().0, "dotenv-secret-value");
+
+        // A same-name process variable must neither shadow the GUI-saved .env key nor stay silent.
+        unsafe { std::env::set_var(&name, "stale-env-value") };
+        let conflicts = Key::inspect(&name, &path);
+        assert_eq!(conflicts.source, "dotenv");
+        assert!(conflicts.conflict);
+        assert!(conflicts.conflict_sources.iter().any(|s| s == "process"), "{:?}", conflicts.conflict_sources);
+        assert_eq!(Key::load(&name, &path).ok().unwrap().0, "dotenv-secret-value");
+
+        // Without the .env file the environment fallback is still used.
+        std::fs::remove_file(&path).unwrap();
+        let fallback = Key::inspect(&name, &path);
+        assert!(fallback.configured);
+        assert_eq!(fallback.source, "process");
+        assert!(fallback.conflict);
+        assert_eq!(Key::load(&name, &path).ok().unwrap().0, "stale-env-value");
+        unsafe { std::env::remove_var(&name) };
     }
 }

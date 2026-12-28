@@ -83,17 +83,17 @@ cargo build --release
 
 1. **服务商 provider**：选择 **百炼（阿里云）**、**DeepSeek**、**OpenAI** 或 **自定义**。前三项自动带出该服务商的默认模型、接口地址、effort 与 key 变量名；选“自定义”时填写自定义名称，并选择接口协议 `openai` 或 `deepseek`。
 2. 按需修改 **模型名**、**接口地址 URL**、**keep_tokens**，选择 **effort 三档**（极速 `none` / 均衡 `low` / 深度 `max`）。
-3. 在 **API Key** 密码框粘贴 key（密码框永不回显明文；已配置时留空表示保持不变）。界面会显示 key 将写入哪个变量，例如百炼为 `DASHSCOPE_API_KEY`、自定义为 `TOURPAW_<名称>_API_KEY`。
-4. 点击 **测试连接**：程序用当前表单的地址、模型与 key 实际请求一次 Responses API，并显示 HTTP 状态码与延迟；失败时返回脱敏后的错误，不会回显 key。
+3. 在 **API Key** 密码框粘贴 key（密码框永不回显明文；已配置时留空表示保持不变）。界面会显示 key 将写入哪个变量，例如百炼为 `DASHSCOPE_API_KEY`、自定义为 `TOURPAW_<名称>_API_KEY`，并显示当前 key 来源。若进程或用户环境中已有同名变量，会显示黄色冲突提示：设置页保存到 `.env` 的 key 是权威来源，重启后优先于该环境变量。
+4. 点击 **测试连接**：程序用当前表单的地址、模型与 key 实际请求一次 Responses API，并显示 HTTP 状态码与延迟；HTTP 200 但返回错误 JSON 或非 JSON 正文时按失败显示，错误信息脱敏且不会回显 key。
 5. 点击 **保存设置**：`settings.toml` 只写入 `provider`、`api`、`auth = "api_key"`、`model`、`effort`、`url`、`key_env` 等非敏感字段；API Key 写入 `settings.toml` 同目录的 `.env`（如 `DASHSCOPE_API_KEY=...`）。随后重启 TourPaw 生效。
 
-也可以继续手动编辑 `settings.toml`（图形化保存会保留注释）。Key 查找顺序不变：
+也可以继续手动编辑 `settings.toml`（图形化保存会保留注释）。Key 查找顺序（权威来源优先）：
 
-1. `key_env` 指定的环境变量（如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`）
-2. 注册表中的用户环境变量（`HKCU\Environment`）
-3. `settings.toml` 同目录的 `.env` 文件（见 `.env.example`）
+1. `settings.toml` 同目录的 `.env` 文件（见 `.env.example`）——图形化设置页保存的 key
+2. 进程环境变量 `key_env` 指定的变量（如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`）
+3. 注册表中的用户环境变量（`HKCU\Environment`）
 
-API Key 不写入 `settings.toml`、不显示明文、不写日志；错误信息与测试连接结果都会脱敏。图形化设置把新 key 写入 `.env` 时不会清除该文件里的其它变量；如果系统环境变量或注册表里已有同名变量，仍按上面的查找顺序优先使用已有值。
+API Key 不写入 `settings.toml`、不显示明文、不写日志；错误信息与测试连接结果都会脱敏。图形化设置把新 key 写入 `.env` 时不会清除该文件里的其它变量；如果进程/用户环境里已有同名变量，界面会提示冲突，但 `.env` 中的 key 在重启后仍然优先；密码框留空不会改动 `.env` 或系统环境变量。
 
 默认服务商见 `defaults/settings.toml`（`openai`、`deepseek`）。阿里云百炼也可手动配置为自定义服务商（图形化选择“百炼”会自动生成等价字段）：
 
@@ -192,6 +192,7 @@ threads = 2
 - **外观**：默认实色浅色；可选浅色毛玻璃，基于 `window-vibrancy` + Windows SWCA，支持开关、强度滑杆、拖动临时降级、圆角区域裁剪和关闭实色回退。
 - **品牌与打包**：更名 TourPaw（exe、窗口标题、托盘提示、窗口属性、关于对话框），自绘矢量图标（极简一笔画手 + 声波，黑底白线）转多尺寸 PNG/ICO 嵌入 exe，Release 附校验值，补第三方许可证清单。
 - **核心流畅（v0.3.0）**：① 小图标气泡展开时仍可拖动（拖时自动收起气泡）；② 执行期间不关麦，连说的新指令排队并在当前任务完成后依次自动执行（支持一句“然后/顺便”拆多条本地命令），说“停/改口”立即打断；③ 设置页图形化 API 配置保持可用；④ 全双工插嘴打断（半句出现停手/改口信号先于环境音门控立即停当前动作）；⑤ 本地快车道（打开应用、滚动、固定快捷键对所有 provider 本地毫秒执行，不询问模型）；⑥ 本地 SenseVoice 离线中文识别；⑦ 危险点击前位置预览（`ask_confirm(x, y)` 在确认前用红圈标出目标）；⑧ 步间预取（动作/等画面时后台提前编码下一步 JPEG）；⑨ Tauri updater 接 GitHub Release + minisign 签名校验；⑩ REA 分析尝试 + 源码核对 Freefall/OpenSky 时序（如实记录 REA 能力限制，只借思路不抄代码）。
+- **v0.3.1 修复**：图形化设置页保存到 `.env` 的 API Key 成为权威来源，重启后优先于同名进程/注册表环境变量；检测到同名环境变量时界面显示冲突提示且不暴露 key 明文，并通过“保存→重启→实际调用”验证；测试连接遇到 HTTP 200 错误 JSON 或非 JSON 正文按失败处理；稳定 executor 持续移动目标的偶发时序测试且未削弱断言。
 
 ## 第三方致谢与许可证
 
@@ -203,7 +204,6 @@ threads = 2
 |---|---|---|
 | [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) | Apache-2.0 | 半句语音提前动作、快慢双脑、屏幕变化闸门 |
 | [lymvista/DeskDive](https://github.com/lymvista/DeskDive) | Apache-2.0 OR MIT | DIB 复用快速截图、急停按键释放账本 |
-| [saadkamal/opensky](https://github.com/saadkamal/opensky) | MIT | 本地固定指令短路 |
 | [trycua/cua](https://github.com/trycua/cua) | MIT（Cua Driver） | 后台不抢焦点文本输入 |
 | [Johnixr/peeky](https://github.com/Johnixr/peeky) | MIT | 点击穿透悬浮 HUD 思路 |
 | [HuseynDeveloper/Mintu](https://github.com/HuseynDeveloper/Mintu) | MIT | 悬浮形态切换 / 弹簧过渡思路 |
