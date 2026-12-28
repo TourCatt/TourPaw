@@ -4,6 +4,7 @@ mod agent;
 mod annotate;
 mod annotate_demo;
 mod annotate_window;
+mod api_test;
 mod audio;
 mod auth;
 mod bench;

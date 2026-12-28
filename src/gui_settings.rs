@@ -97,6 +97,15 @@ impl SettingsFile {
         names
     }
 
+    /// 文件里是否已有该 provider 的独立表（而不是只由内置默认值兜底）。
+    pub fn has_provider(&self, provider: &str) -> bool {
+        self.doc
+            .as_table()
+            .get("provider")
+            .and_then(|i| i.as_table())
+            .is_some_and(|t| t.iter().any(|(k, _)| k.trim().eq_ignore_ascii_case(provider.trim())))
+    }
+
     pub fn provider_str(&self, provider: &str, key: &str) -> Option<String> {
         let p = self.provider_key(provider);
         let v = self.doc.as_table().get("provider")?.as_table()?.get(&p)?.as_table()?.get(key)?;
@@ -545,6 +554,34 @@ dir = "logs"
         let h = SettingsFile::load(&path).unwrap().hud();
         assert!(!h.glass, "毛玻璃降级为可选，默认模板必须实色浅色启动");
         assert_eq!(h.glass_strength, 65);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn graphical_provider_fields_roundtrip_and_never_store_key() {
+        let dir = tmp("graphical-provider");
+        let path = dir.join("settings.toml");
+        std::fs::write(&path, SAMPLE).unwrap();
+        let mut f = SettingsFile::load(&path).unwrap();
+        assert!(f.has_provider("bailian"));
+        assert!(!f.has_provider("custom-proxy"));
+        // 新 provider 表由 set_at 创建，写 api/url/model/effort/key_env，不写任何 key 字段
+        f.set_active_provider("custom-proxy").unwrap();
+        f.set_provider_str("custom-proxy", "api", "openai").unwrap();
+        f.set_provider_str("custom-proxy", "model", "my-model").unwrap();
+        f.set_provider_str("custom-proxy", "effort", "max").unwrap();
+        f.set_provider_str("custom-proxy", "url", "https://example.test/v1").unwrap();
+        f.set_provider_str("custom-proxy", "key_env", "TOURPAW_CUSTOM_PROXY_API_KEY").unwrap();
+        f.set_provider_int("custom-proxy", "keep_tokens", 12000).unwrap();
+        f.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# 顶部注释，别丢"));
+        assert!(!text.contains("api_key"));
+        let f2 = SettingsFile::load(&path).unwrap();
+        assert!(f2.has_provider("custom-proxy"));
+        assert_eq!(f2.active_provider(), "custom-proxy");
+        assert_eq!(f2.provider_str("custom-proxy", "api").as_deref(), Some("openai"));
+        assert_eq!(f2.provider_str("custom-proxy", "url").as_deref(), Some("https://example.test/v1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

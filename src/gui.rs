@@ -423,7 +423,7 @@ fn show_about() {
         use windows::core::HSTRING;
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
         let text = HSTRING::from(
-            "TourPaw 0.1.0\n\n非官方 fork，基于 Lenfaa/sayhand（MIT）\nhttps://github.com/Lenfaa/sayhand\n项目主页：https://github.com/TourCatt/TourPaw\n\n图标与桌面界面为 TourPaw 本地分支改动。",
+            "TourPaw 0.2.0\n\n非官方 fork，基于 Lenfaa/sayhand（MIT）\nhttps://github.com/Lenfaa/sayhand\n项目主页：https://github.com/TourCatt/TourPaw\n\n图标与桌面界面为 TourPaw 本地分支改动。",
         );
         let caption = HSTRING::from("关于 TourPaw");
         MessageBoxW(None, &text, &caption, MB_OK | MB_ICONINFORMATION);
@@ -1118,8 +1118,13 @@ struct RuntimeInfo {
 #[serde(rename_all = "camelCase")]
 struct ProviderSettings {
     provider: String,
+    /// bailian | deepseek | openai | custom
+    profile: String,
+    api: String,
     model: String,
     effort: String,
+    url: String,
+    key_env: String,
     keep_tokens: i64,
     key_configured: bool,
     active_preset: Option<String>,
@@ -1145,9 +1150,14 @@ struct SettingsView {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsPayload {
+    provider_kind: String,
     provider: String,
+    api: String,
     model: String,
     effort: String,
+    url: String,
+    #[serde(default)]
+    api_key: Option<String>,
     keep_tokens: i64,
     daily_usd: f64,
     microphone: String,
@@ -1155,28 +1165,169 @@ struct SettingsPayload {
     auto_talk: bool,
 }
 
-fn key_env_for(file: &gs::SettingsFile, provider: &str) -> String {
-    if let Some(name) = file.provider_str(provider, "key_env").filter(|s| !s.trim().is_empty()) {
-        return name.trim().to_string();
-    }
-    if file.provider_str(provider, "api").is_some_and(|a| a.eq_ignore_ascii_case("deepseek")) {
-        "DEEPSEEK_API_KEY".into()
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TestConnectionPayload {
+    provider_kind: String,
+    provider: String,
+    api: String,
+    model: String,
+    effort: String,
+    url: String,
+    #[serde(default)]
+    key_env: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestConnectionResult {
+    ok: bool,
+    status: u16,
+    latency_ms: u64,
+    model: String,
+    endpoint: String,
+    message: String,
+}
+
+fn provider_kind(raw: &str) -> Result<String, String> {
+    let kind = raw.trim().to_ascii_lowercase();
+    if matches!(kind.as_str(), "bailian" | "deepseek" | "openai" | "custom") {
+        Ok(kind)
     } else {
-        "OPENAI_API_KEY".into()
+        Err(format!("未知 provider 类型：{raw}"))
     }
 }
 
-fn provider_details(file: &gs::SettingsFile, provider: &str, env_file: &Path) -> ProviderSettings {
-    let model = file.provider_str(provider, "model").unwrap_or_default();
-    let effort = file.provider_str(provider, "effort").unwrap_or_default();
-    let keep_tokens = file.keep_tokens(provider);
-    let key_env = key_env_for(file, provider);
+fn effective_api(kind: &str, raw: &str) -> Result<String, String> {
+    match kind {
+        "openai" => Ok("openai".into()),
+        "bailian" | "deepseek" => Ok("deepseek".into()),
+        "custom" => match raw.trim() {
+            "openai" => Ok("openai".into()),
+            "deepseek" => Ok("deepseek".into()),
+            other => Err(format!("自定义 provider 的接口协议需为 openai 或 deepseek，当前为 {other}")),
+        },
+        _ => Err(format!("未知 provider 类型：{kind}")),
+    }
+}
+
+fn validate_custom_provider(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("自定义 provider 名称不能为空".into());
+    }
+    if matches!(name.to_ascii_lowercase().as_str(), "bailian" | "deepseek" | "openai" | "live") {
+        return Err("自定义 provider 名称不能使用内置/provider 保留名称".into());
+    }
+    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '.']) {
+        return Err("自定义 provider 名称不能包含路径字符或点".into());
+    }
+    Ok(name.to_string())
+}
+
+fn default_key_env(kind: &str, provider: &str) -> String {
+    match kind {
+        "bailian" => "DASHSCOPE_API_KEY".into(),
+        "deepseek" => "DEEPSEEK_API_KEY".into(),
+        "openai" => "OPENAI_API_KEY".into(),
+        _ => {
+            let name = provider.trim();
+            let name = if name.is_empty() { "custom" } else { name };
+            let mut out = String::from("TOURPAW_");
+            for c in name.chars() {
+                if c.is_ascii_alphanumeric() {
+                    out.push(c.to_ascii_uppercase());
+                } else {
+                    out.push('_');
+                }
+            }
+            out.push_str("_API_KEY");
+            out
+        }
+    }
+}
+
+struct ProviderPreset {
+    api: &'static str,
+    model: &'static str,
+    effort: &'static str,
+    url: &'static str,
+    keep_tokens: i64,
+}
+
+fn provider_preset(kind: &str) -> ProviderPreset {
+    match kind {
+        "bailian" => ProviderPreset {
+            api: "deepseek",
+            model: "deepseek-v4.1-flash-1214",
+            effort: "max",
+            url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            keep_tokens: 18000,
+        },
+        "deepseek" => ProviderPreset {
+            api: "deepseek",
+            model: "deepseek-flash",
+            effort: "low",
+            url: "https://api.deepseek.com",
+            keep_tokens: 18000,
+        },
+        "openai" => ProviderPreset {
+            api: "openai",
+            model: "gpt-6.1-terra",
+            effort: "none",
+            url: "https://api.openai.com/v1",
+            keep_tokens: 32000,
+        },
+        _ => ProviderPreset {
+            api: "openai",
+            model: "",
+            effort: "low",
+            url: "",
+            keep_tokens: 18000,
+        },
+    }
+}
+
+fn provider_details_for(file: &gs::SettingsFile, requested: &str, env_file: &Path) -> ProviderSettings {
+    let req = requested.trim();
+    let builtin = matches!(req, "bailian" | "deepseek" | "openai");
+    let active = file.active_provider();
+    let (kind, actual) = if builtin {
+        (req, req.to_string())
+    } else if req.is_empty() || req == "custom" {
+        let a = active.trim();
+        if matches!(a, "bailian" | "deepseek" | "openai") {
+            ("custom", "custom".to_string())
+        } else {
+            ("custom", a.to_string())
+        }
+    } else {
+        ("custom", req.to_string())
+    };
+    let preset = provider_preset(kind);
+    let existing = file.has_provider(&actual);
+    let existing_str = |key: &str| if existing { file.provider_str(&actual, key).filter(|s| !s.trim().is_empty()) } else { None };
+    let api = existing_str("api")
+        .filter(|a| matches!(a.trim(), "openai" | "deepseek"))
+        .unwrap_or_else(|| preset.api.to_string());
+    let model = existing_str("model").unwrap_or_else(|| preset.model.to_string());
+    let effort = existing_str("effort").unwrap_or_else(|| preset.effort.to_string());
+    let url = existing_str("url").unwrap_or_else(|| preset.url.to_string());
+    let key_env = existing_str("key_env").unwrap_or_else(|| default_key_env(kind, &actual));
+    let keep_tokens = if existing { file.keep_tokens(&actual) } else { preset.keep_tokens };
+    let key_configured = Key::load(&key_env, env_file).is_ok();
     ProviderSettings {
-        provider: provider.to_string(),
+        provider: actual,
+        profile: kind.to_string(),
+        api,
         model,
         effort: effort.clone(),
+        url,
+        key_env,
         keep_tokens,
-        key_configured: Key::load(&key_env, env_file).is_ok(),
+        key_configured,
         active_preset: gs::matching_preset(&effort, keep_tokens).map(|p| p.key.to_string()),
     }
 }
@@ -1184,7 +1335,7 @@ fn provider_details(file: &gs::SettingsFile, provider: &str, env_file: &Path) ->
 fn settings_view(bridge: &Bridge) -> Result<SettingsView, String> {
     let file = gs::SettingsFile::load(&bridge.info.settings_path).map_err(|e| format!("{e:#}"))?;
     let active = file.active_provider();
-    let details = provider_details(&file, &active, &bridge.info.env_file);
+    let details = provider_details_for(&file, &active, &bridge.info.env_file);
     Ok(SettingsView {
         active_provider: active,
         providers: file.provider_names(),
@@ -1209,10 +1360,14 @@ fn get_settings(bridge: State<'_, Bridge>) -> Result<SettingsView, String> {
 #[tauri::command]
 fn get_provider_settings(provider: String, bridge: State<'_, Bridge>) -> Result<ProviderSettings, String> {
     let file = gs::SettingsFile::load(&bridge.info.settings_path).map_err(|e| format!("{e:#}"))?;
-    if !file.provider_names().iter().any(|n| n.eq_ignore_ascii_case(provider.trim())) {
+    let requested = provider.trim();
+    if !matches!(requested, "bailian" | "deepseek" | "openai" | "custom")
+        && !file.has_provider(requested)
+        && !file.active_provider().eq_ignore_ascii_case(requested)
+    {
         return Err(format!("配置里没有 provider：{provider}"));
     }
-    Ok(provider_details(&file, provider.trim(), &bridge.info.env_file))
+    Ok(provider_details_for(&file, requested, &bridge.info.env_file))
 }
 
 #[tauri::command]
@@ -1222,14 +1377,28 @@ fn list_mics() -> Vec<String> {
 
 #[tauri::command]
 fn save_settings(payload: SettingsPayload, bridge: State<'_, Bridge>) -> Result<SettingsView, String> {
+    apply_settings_payload(payload, &bridge.info.settings_path, &bridge.info.env_file)?;
+    settings_view(&bridge)
+}
+
+fn apply_settings_payload(payload: SettingsPayload, settings_path: &Path, env_file: &Path) -> Result<(), String> {
+    let kind = provider_kind(&payload.provider_kind)?;
+    let actual = if kind == "custom" { validate_custom_provider(&payload.provider)? } else { kind.clone() };
+    let api = effective_api(&kind, &payload.api)?;
     let model = payload.model.trim();
     let effort = payload.effort.trim();
-    let provider = payload.provider.trim();
+    let url = payload.url.trim();
     if model.is_empty() {
         return Err("模型名不能为空".into());
     }
     if effort.is_empty() {
         return Err("effort 不能为空".into());
+    }
+    if !["none", "low", "medium", "high", "max"].contains(&effort) {
+        return Err("effort 只能为 none / low / medium / high / max".into());
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("接口地址应以 https:// 或 http:// 开头".into());
     }
     if payload.keep_tokens < 0 {
         return Err("keep_tokens 不能为负数".into());
@@ -1237,20 +1406,68 @@ fn save_settings(payload: SettingsPayload, bridge: State<'_, Bridge>) -> Result<
     if !(0.0..=3600.0).contains(&payload.daily_usd) || !payload.daily_usd.is_finite() {
         return Err("每日预算需在 0–3600 之间（0 表示不限制）".into());
     }
-    let mut file = gs::SettingsFile::load(&bridge.info.settings_path).map_err(|e| format!("{e:#}"))?;
+    let mut file = gs::SettingsFile::load(settings_path).map_err(|e| format!("{e:#}"))?;
+    let key_env = file
+        .provider_str(&actual, "key_env")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default_key_env(&kind, &actual));
+    if let Some(raw) = payload.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Key::save_to_env(&key_env, env_file, raw).map_err(|e| format!("保存 API Key 失败：{e:#}"))?;
+    }
     let mut apply = || -> Result<()> {
-        file.set_active_provider(provider)?;
-        file.set_provider_str(provider, "model", model)?;
-        file.set_provider_str(provider, "effort", effort)?;
-        file.set_provider_int(provider, "keep_tokens", payload.keep_tokens)?;
+        file.set_active_provider(&actual)?;
+        file.set_provider_str(&actual, "api", &api)?;
+        file.set_provider_str(&actual, "auth", "api_key")?;
+        file.set_provider_str(&actual, "model", model)?;
+        file.set_provider_str(&actual, "effort", effort)?;
+        file.set_provider_str(&actual, "url", url)?;
+        file.set_provider_str(&actual, "key_env", &key_env)?;
+        file.set_provider_int(&actual, "keep_tokens", payload.keep_tokens)?;
         file.set_daily_usd(payload.daily_usd)?;
         file.set_microphone(payload.microphone.trim())?;
         file.set_ask_first(payload.ask_first)?;
         file.set_auto_talk(payload.auto_talk)?;
         file.save_and_sync()
     };
-    apply().map_err(|e| format!("保存失败：{e:#}"))?;
-    settings_view(&bridge)
+    apply().map_err(|e| format!("保存失败：{e:#}"))
+}
+
+#[tauri::command]
+async fn test_provider_connection(payload: TestConnectionPayload, bridge: State<'_, Bridge>) -> Result<TestConnectionResult, String> {
+    let kind = provider_kind(&payload.provider_kind)?;
+    let actual = if kind == "custom" { validate_custom_provider(&payload.provider)? } else { kind.clone() };
+    let _api = effective_api(&kind, &payload.api)?;
+    let model = payload.model.trim();
+    let url = payload.url.trim();
+    let effort = payload.effort.trim();
+    if model.is_empty() {
+        return Err("模型名不能为空".into());
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("接口地址应以 https:// 或 http:// 开头".into());
+    }
+    let env_file = bridge.info.env_file.clone();
+    let key_env = {
+        let file = gs::SettingsFile::load(&bridge.info.settings_path).map_err(|e| format!("{e:#}"))?;
+        file.provider_str(&actual, "key_env")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| payload.key_env.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+            .unwrap_or_else(|| default_key_env(&kind, &actual))
+    };
+    let key = if let Some(raw) = payload.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Key::parse("API Key", raw).map_err(|e| format!("{e:#}"))?
+    } else {
+        Key::load(&key_env, &env_file).map_err(|e| format!("未配置 API Key：{e:#}"))?
+    };
+    let probe = crate::api_test::probe(url, model, effort, &key).await.map_err(|e| format!("{e:#}"))?;
+    Ok(TestConnectionResult {
+        ok: probe.ok,
+        status: probe.status,
+        latency_ms: probe.latency_ms,
+        model: probe.model,
+        endpoint: probe.endpoint,
+        message: probe.message,
+    })
 }
 
 #[tauri::command]
@@ -1951,7 +2168,7 @@ pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::promp
     let hud_runtime_setup = hud_runtime.clone();
 
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![snapshot, send_action, runtime_info, get_settings, get_provider_settings, list_mics, save_settings, apply_preset, save_hud_settings, preview_hud_settings, revert_hud_settings, reset_hud_position, hud_action, hud_layout, hud_bar_width, hud_bubble, hud_context_menu, hud_icon_data, save_hud_icon, open_folder, window_action, hud_backdrop])
+        .invoke_handler(tauri::generate_handler![snapshot, send_action, runtime_info, get_settings, get_provider_settings, list_mics, save_settings, test_provider_connection, apply_preset, save_hud_settings, preview_hud_settings, revert_hud_settings, reset_hud_position, hud_action, hud_layout, hud_bar_width, hud_bubble, hud_context_menu, hud_icon_data, save_hud_icon, open_folder, window_action, hud_backdrop])
         .setup(move |app| {
             let win = app.get_webview_window("main").ok_or_else(|| anyhow!("找不到主窗口"))?;
             let hwnd = window_hwnd(&win).unwrap_or(0);
@@ -2248,5 +2465,72 @@ mod tests {
         assert_eq!(clamp_hud_rect((2000, 2000), size, area, 1.0, true), (680, 856), "拖出另一侧夹回");
         // 150% 缩放：阈值放大到 24px，仍能吸附
         assert_eq!(clamp_hud_rect((20, 20), size, area, 1.5, true), (0, 0));
+    }
+
+    #[test]
+    fn graphical_custom_provider_saves_key_only_to_env_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!(
+            "tourpaw-gui-api-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.toml");
+        let env_file = dir.join(".env");
+        std::fs::write(&settings, include_str!("../defaults/settings.toml")).unwrap();
+        let payload = SettingsPayload {
+            provider_kind: "custom".into(),
+            provider: "my-proxy".into(),
+            api: "openai".into(),
+            model: "my-model".into(),
+            effort: "max".into(),
+            url: "https://example.test/v1".into(),
+            api_key: Some("unit-test-secret-98765".into()),
+            keep_tokens: 12000,
+            daily_usd: 2.5,
+            microphone: "".into(),
+            ask_first: true,
+            auto_talk: true,
+        };
+        apply_settings_payload(payload, &settings, &env_file).unwrap();
+        let settings_text = std::fs::read_to_string(&settings).unwrap();
+        assert!(settings_text.contains("provider = \"my-proxy\""));
+        assert!(settings_text.contains("api = \"openai\""));
+        assert!(settings_text.contains("url = \"https://example.test/v1\""));
+        assert!(settings_text.contains("key_env = \"TOURPAW_MY_PROXY_API_KEY\""));
+        assert!(!settings_text.contains("unit-test-secret-98765"));
+        assert!(!settings_text.contains("api_key ="));
+        let env_text = std::fs::read_to_string(&env_file).unwrap();
+        assert!(env_text.contains("TOURPAW_MY_PROXY_API_KEY=unit-test-secret-98765"));
+        let file = gs::SettingsFile::load(&settings).unwrap();
+        let detail = provider_details_for(&file, "custom", &env_file);
+        assert_eq!(detail.profile, "custom");
+        assert_eq!(detail.provider, "my-proxy");
+        assert_eq!(detail.api, "openai");
+        assert_eq!(detail.url, "https://example.test/v1");
+        assert!(detail.key_configured);
+        // 图形化三档保存到内置百炼：固定 deepseek 协议 + 百炼地址
+        let bailian = SettingsPayload {
+            provider_kind: "bailian".into(),
+            provider: "bailian".into(),
+            api: "deepseek".into(),
+            model: "deepseek-v4.1-flash-1214".into(),
+            effort: "low".into(),
+            url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            api_key: None,
+            keep_tokens: 18000,
+            daily_usd: 3.0,
+            microphone: "".into(),
+            ask_first: true,
+            auto_talk: true,
+        };
+        apply_settings_payload(bailian, &settings, &env_file).unwrap();
+        let file2 = gs::SettingsFile::load(&settings).unwrap();
+        assert_eq!(file2.active_provider(), "bailian");
+        assert_eq!(file2.provider_str("bailian", "api").as_deref(), Some("deepseek"));
+        assert_eq!(file2.provider_str("bailian", "url").as_deref(), Some("https://dashscope.aliyuncs.com/compatible-mode/v1"));
+        // 空白 API key 不清除已有 .env key
+        assert!(std::fs::read_to_string(&env_file).unwrap().contains("unit-test-secret-98765"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

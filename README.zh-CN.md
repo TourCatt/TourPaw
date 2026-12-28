@@ -12,7 +12,7 @@ TourPaw 是一个用语音或键盘控制 Windows 桌面的工具。你说要做
 
 ## 功能
 
-- **模型**：OpenAI（API key 或 ChatGPT 订阅）、DeepSeek，或通过 `[provider.<名称>]` 接入任意兼容 Responses 的服务。本 fork 实测阿里云百炼（`deepseek-v4.1-flash-1214`）。
+- **模型**：OpenAI（API key 或 ChatGPT 订阅）、DeepSeek、阿里云百炼，或通过 `[provider.<名称>]` 接入任意兼容 Responses 的服务。设置页提供 harness 式图形化配置（provider 选择、API Key 密码框、模型名、接口地址、effort 三档、测试连接与保存），不必手改 `settings.toml`；本 fork 实测阿里云百炼（`deepseek-v4.1-flash-1214`）。
 - **语音 / 输入**：按住 `F8` 转写提交；可选 `auto_talk` VAD；配置后可启用 Live（`gpt-live-1.2`）；也可在终端或 GUI 输入。任务执行期间 `auto_talk` 不关麦、持续监听：新指令自动排队并在当前任务完成后接着执行；说“停”或改口会立即打断当前任务。
 - **桌面 GUI**：Tauri v2 + React + TypeScript + Tailwind。控制面板、设置页、带 **关于 TourPaw** 的托盘菜单；关窗口最小化到托盘。
 - **HUD**：顶部状态胶囊或悬浮小图标 + 弹性状态气泡。可拖动、记忆位置、小图标点击穿透、同一时刻只显示一个合并的状态提示、截图排除（`WDA_EXCLUDEFROMCAPTURE`）。
@@ -70,19 +70,29 @@ cargo build --release
 
 - **托盘菜单**：打开界面、开始（演练）、停止、auto_talk 静音、打开日志文件夹、**关于 TourPaw**、退出。
 - **HUD 形态**：状态胶囊（内容自动贴合宽度，可调最大宽度/缩放/透明度）或悬浮小图标（气泡从图标一侧弹性弹出）。默认紧凑状态栏；可在设置页或 HUD 右键菜单切换。
-- **设置页**：模型服务商、模型、effort、`keep_tokens`、API key 状态、预算、麦克风、`ask_first`、`auto_talk`、三档预设、HUD 形态/大小/透明度、毛玻璃开关与强度，支持实时预览。保存会写入 `settings.toml`（保留注释）并同步 `settings.quick.toml`，重启 TourPaw 生效。
+- **设置页**：模型与 API 图形化配置（服务商：百炼 / DeepSeek / OpenAI / 自定义；API Key 密码框；模型名；接口地址；effort 三档：极速 `none` / 均衡 `low` / 深度 `max`；`keep_tokens`；测试连接；保存），以及预算、麦克风、`ask_first`、`auto_talk`、HUD 形态/大小/透明度、毛玻璃开关与强度，支持实时预览。保存会写入 `settings.toml`（保留注释）并把 API Key 单独写入同目录 `.env`，同步 `settings.quick.toml`；重启 TourPaw 生效。
 
 ## 模型配置
 
-Key 查找顺序：
+### 图形化 API 配置（推荐）
+
+打开 TourPaw → **设置** → **模型与 API（图形化配置）**：
+
+1. **服务商 provider**：选择 **百炼（阿里云）**、**DeepSeek**、**OpenAI** 或 **自定义**。前三项自动带出该服务商的默认模型、接口地址、effort 与 key 变量名；选“自定义”时填写自定义名称，并选择接口协议 `openai` 或 `deepseek`。
+2. 按需修改 **模型名**、**接口地址 URL**、**keep_tokens**，选择 **effort 三档**（极速 `none` / 均衡 `low` / 深度 `max`）。
+3. 在 **API Key** 密码框粘贴 key（密码框永不回显明文；已配置时留空表示保持不变）。界面会显示 key 将写入哪个变量，例如百炼为 `DASHSCOPE_API_KEY`、自定义为 `TOURPAW_<名称>_API_KEY`。
+4. 点击 **测试连接**：程序用当前表单的地址、模型与 key 实际请求一次 Responses API，并显示 HTTP 状态码与延迟；失败时返回脱敏后的错误，不会回显 key。
+5. 点击 **保存设置**：`settings.toml` 只写入 `provider`、`api`、`auth = "api_key"`、`model`、`effort`、`url`、`key_env` 等非敏感字段；API Key 写入 `settings.toml` 同目录的 `.env`（如 `DASHSCOPE_API_KEY=...`）。随后重启 TourPaw 生效。
+
+也可以继续手动编辑 `settings.toml`（图形化保存会保留注释）。Key 查找顺序不变：
 
 1. `key_env` 指定的环境变量（如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`）
 2. 注册表中的用户环境变量（`HKCU\Environment`）
 3. `settings.toml` 同目录的 `.env` 文件（见 `.env.example`）
 
-不要把 API key 写进 `settings.toml`；key 不会写入日志，错误信息中也会去除。
+API Key 不写入 `settings.toml`、不显示明文、不写日志；错误信息与测试连接结果都会脱敏。图形化设置把新 key 写入 `.env` 时不会清除该文件里的其它变量；如果系统环境变量或注册表里已有同名变量，仍按上面的查找顺序优先使用已有值。
 
-默认服务商见 `defaults/settings.toml`（`openai`、`deepseek`）。阿里云百炼自定义服务商示例：
+默认服务商见 `defaults/settings.toml`（`openai`、`deepseek`）。阿里云百炼也可手动配置为自定义服务商（图形化选择“百炼”会自动生成等价字段）：
 
 ```toml
 [model]
@@ -149,6 +159,7 @@ live = ""
 - **服务商兼容**：SSE `data:` 有无空格兼容、直连阿里云百炼 / DeepSeek Responses 风格端点、`open_app` 精确匹配（Steam 不误开 Steam++）、F8 首按兜底、终端/打字/点击不误触发用户接管暂停。
 - **防绕路护栏**：重复动作 / 同一目标熔断、已完成步骤账本与 verify 先判断目标是否达成、单任务 `max_steps` / `max_task_s` 上限、重复动作统计、分阶段基准。
 - **桌面 GUI**：Tauri v2 + React 界面、托盘菜单、HUD 状态栏 / 悬浮小图标 + 气泡、同一时刻单一合并状态提示（转写/在想不叠层）、HUD 大小/透明度实时预览、截图排除。
+- **图形化 API 配置**：设置页集成 provider（百炼 / DeepSeek / OpenAI / 自定义）、API Key 密码框、模型名、接口地址、effort 三档、测试连接与保存；Key 只写 `.env` 或环境变量，不进 `settings.toml`、不回显、不写日志。
 - **外观**：默认实色浅色；可选浅色毛玻璃，基于 `window-vibrancy` + Windows SWCA，支持开关、强度滑杆、拖动临时降级、圆角区域裁剪和关闭实色回退。
 - **品牌与打包**：更名 TourPaw（exe、窗口标题、托盘提示、窗口属性、关于对话框），自绘矢量图标（极简一笔画手 + 声波，黑底白线）转多尺寸 PNG/ICO 嵌入 exe，Release 附校验值，补第三方许可证清单。
 

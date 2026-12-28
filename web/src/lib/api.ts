@@ -80,10 +80,17 @@ export interface Snapshot {
   hook: HookHealth;
 }
 
+export type ProviderKind = "bailian" | "deepseek" | "openai" | "custom";
+export type ProviderProtocol = "openai" | "deepseek";
+
 export interface ProviderSettings {
   provider: string;
+  profile: ProviderKind;
+  api: ProviderProtocol;
   model: string;
   effort: string;
+  url: string;
+  keyEnv: string;
   keepTokens: number;
   keyConfigured: boolean;
   activePreset: string | null;
@@ -164,14 +171,38 @@ export interface SettingsView {
 }
 
 export interface SettingsPayload {
+  providerKind: ProviderKind;
   provider: string;
+  api: ProviderProtocol;
   model: string;
   effort: string;
+  url: string;
+  apiKey: string | null;
   keepTokens: number;
   dailyUsd: number;
   microphone: string;
   askFirst: boolean;
   autoTalk: boolean;
+}
+
+export interface TestConnectionPayload {
+  providerKind: ProviderKind;
+  provider: string;
+  api: ProviderProtocol;
+  model: string;
+  effort: string;
+  url: string;
+  keyEnv: string | null;
+  apiKey: string | null;
+}
+
+export interface TestConnectionResult {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  model: string;
+  endpoint: string;
+  message: string;
 }
 
 export interface RuntimeInfo {
@@ -201,6 +232,7 @@ export const api = {
   getProviderSettings: (provider: string) => invoke<ProviderSettings>("get_provider_settings", { provider }),
   listMics: () => invoke<string[]>("list_mics"),
   saveSettings: (payload: SettingsPayload) => invoke<SettingsView>("save_settings", { payload }),
+  testProviderConnection: (payload: TestConnectionPayload) => invoke<TestConnectionResult>("test_provider_connection", { payload }),
   applyPreset: (key: string) => invoke<SettingsView>("apply_preset", { key }),
   saveHudSettings: (payload: HudPayload) => invoke<SettingsView>("save_hud_settings", { payload }),
   previewHudSettings: (payload: HudPreviewPayload) => invoke<void>("preview_hud_settings", { payload }),

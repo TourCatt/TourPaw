@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { FileImage, FolderOpen, KeyRound, Loader2, PanelTop, RefreshCw, RotateCcw, Save, Upload, X } from "lucide-react";
-import { api, type HudPayload, type HudPrefs, type SettingsView, type Snapshot } from "@/lib/api";
+import { AlertCircle, CheckCircle2, FileImage, FolderOpen, KeyRound, Loader2, PanelTop, Plug, RefreshCw, RotateCcw, Save, Upload, X } from "lucide-react";
+import { api, type HudPayload, type HudPrefs, type ProviderKind, type ProviderProtocol, type ProviderSettings, type SettingsView, type Snapshot } from "@/lib/api";
 import { mockSnapshot } from "@/lib/mock";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -21,8 +21,11 @@ interface SettingsPageProps {
 }
 
 interface FormState {
-  provider: string;
+  providerKind: ProviderKind;
+  customName: string;
+  api: ProviderProtocol;
   model: string;
+  url: string;
   effort: string;
   keepTokens: string;
   dailyUsd: string;
@@ -30,6 +33,7 @@ interface FormState {
   askFirst: boolean;
   autoTalk: boolean;
   keyConfigured: boolean;
+  keyEnv: string;
   activePreset: string | null;
 }
 
@@ -55,7 +59,27 @@ const HUD_ICON_OPTIONS: { key: HudFormState["icon"]; label: string }[] = [
   { key: "custom", label: "自定义图片" },
 ];
 
-const EFFORTS = ["none", "low", "medium", "high", "max"];
+const PROVIDER_OPTIONS: { value: ProviderKind; label: string }[] = [
+  { value: "bailian", label: "百炼（阿里云）" },
+  { value: "deepseek", label: "DeepSeek" },
+  { value: "openai", label: "OpenAI" },
+  { value: "custom", label: "自定义" },
+];
+
+const EFFORT_TIERS: { value: string; label: string; hint: string }[] = [
+  { value: "none", label: "极速", hint: "none" },
+  { value: "low", label: "均衡", hint: "low" },
+  { value: "max", label: "深度", hint: "max" },
+];
+
+function keyEnvPreview(kind: ProviderKind, customName: string, saved: string): string {
+  if (kind === "custom") {
+    const name = customName.trim() || "custom";
+    return `TOURPAW_${name.replace(/[^A-Za-z0-9]/g, "_").toUpperCase()}_API_KEY`;
+  }
+  return saved || ({ bailian: "DASHSCOPE_API_KEY", deepseek: "DEEPSEEK_API_KEY", openai: "OPENAI_API_KEY" } as Record<string, string>)[kind];
+}
+
 const DEFAULT_MIC = "__default__";
 
 function hudFromView(view: SettingsView): HudFormState {
@@ -97,18 +121,41 @@ function hudPayload(form: HudFormState): HudPayload {
   };
 }
 
-function fromView(view: SettingsView): FormState {
+function profileToForm(d: ProviderSettings, base: FormState): FormState {
+  const kind: ProviderKind = PROVIDER_OPTIONS.some((p) => p.value === d.profile) ? d.profile : "custom";
   return {
-    provider: view.details.provider,
-    model: view.details.model,
-    effort: view.details.effort,
-    keepTokens: String(view.details.keepTokens),
+    ...base,
+    providerKind: kind,
+    customName: kind === "custom" ? d.provider : "",
+    api: d.api === "deepseek" ? "deepseek" : "openai",
+    model: d.model,
+    url: d.url,
+    effort: d.effort,
+    keepTokens: String(d.keepTokens),
+    keyConfigured: d.keyConfigured,
+    keyEnv: d.keyEnv,
+    activePreset: d.activePreset,
+  };
+}
+
+function fromView(view: SettingsView): FormState {
+  const d = view.details;
+  const kind: ProviderKind = PROVIDER_OPTIONS.some((p) => p.value === d.profile) ? d.profile : "custom";
+  return {
+    providerKind: kind,
+    customName: kind === "custom" ? d.provider : "",
+    api: d.api === "deepseek" ? "deepseek" : "openai",
+    model: d.model,
+    url: d.url,
+    effort: d.effort,
+    keepTokens: String(d.keepTokens),
     dailyUsd: String(view.dailyUsd),
     microphone: view.microphone,
     askFirst: view.askFirst,
     autoTalk: view.autoTalk,
-    keyConfigured: view.details.keyConfigured,
-    activePreset: view.details.activePreset,
+    keyConfigured: d.keyConfigured,
+    keyEnv: d.keyEnv,
+    activePreset: d.activePreset,
   };
 }
 
@@ -132,6 +179,9 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
   const [saving, setSaving] = useState(false);
   const [loadingProvider, setLoadingProvider] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     if (view) {
@@ -144,6 +194,8 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       setCustomIconDirty(false);
       customIconRef.current = null;
       setError(null);
+      setApiKeyInput("");
+      setTestResult(null);
     }
   }, [view]);
 
@@ -219,17 +271,26 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
   const patch = (part: Partial<FormState>) => {
     setForm((f) => (f ? { ...f, ...part } : f));
     setError(null);
+    setTestResult(null);
   };
 
-  const changeProvider = async (provider: string) => {
-    if (provider === form.provider) return;
+  const patchApiKey = (value: string) => {
+    setApiKeyInput(value);
+    setError(null);
+    setTestResult(null);
+  };
+
+  const changeProvider = async (kind: ProviderKind) => {
+    if (!form || kind === form.providerKind) return;
     const previous = form;
-    setForm({ ...form, provider });
+    setForm({ ...form, providerKind: kind, customName: kind === "custom" ? form.customName || "custom" : "" });
+    setApiKeyInput("");
+    setTestResult(null);
     setLoadingProvider(true);
     setError(null);
     try {
-      const d = await api.getProviderSettings(provider);
-      setForm((f) => (f ? { ...f, provider, model: d.model, effort: d.effort, keepTokens: String(d.keepTokens), keyConfigured: d.keyConfigured, activePreset: d.activePreset } : f));
+      const d = await api.getProviderSettings(kind);
+      setForm((f) => (f ? profileToForm(d, { ...f, providerKind: kind }) : f));
     } catch (e) {
       setForm(previous);
       setError(String(e));
@@ -238,7 +299,58 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
     }
   };
 
+  const effectiveProvider = form?.providerKind === "custom" ? (form?.customName ?? "").trim() : (form?.providerKind ?? "");
+  const effectiveApi: ProviderProtocol = form?.providerKind === "openai" ? "openai" : form?.providerKind === "deepseek" || form?.providerKind === "bailian" ? "deepseek" : (form?.api ?? "openai");
+  const effectiveKeyEnv = form ? keyEnvPreview(form.providerKind, form.customName, form.keyEnv) : "";
+
+  const validateApiForm = (): string | null => {
+    if (!form) return "设置尚未加载";
+    if (form.providerKind === "custom" && !form.customName.trim()) return "自定义 provider 名称不能为空";
+    if (!form.model.trim()) return "模型名不能为空";
+    if (!form.url.trim() || !/^https?:\/\//i.test(form.url.trim())) return "接口地址应以 http:// 或 https:// 开头";
+    if (!form.effort.trim()) return "effort 不能为空";
+    return null;
+  };
+
+  const testConnection = async () => {
+    if (!form) return;
+    const problem = validateApiForm();
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setTesting(true);
+    setError(null);
+    setTestResult(null);
+    try {
+      const r = await api.testProviderConnection({
+        providerKind: form.providerKind,
+        provider: effectiveProvider,
+        api: effectiveApi,
+        model: form.model.trim(),
+        effort: form.effort.trim(),
+        url: form.url.trim(),
+        keyEnv: effectiveKeyEnv || null,
+        apiKey: apiKeyInput.trim() ? apiKeyInput.trim() : null,
+      });
+      setTestResult({
+        ok: true,
+        message: `连接成功 · HTTP ${r.status} · ${r.latencyMs} ms${r.message ? ` · ${r.message}` : ""}`,
+      });
+    } catch (e) {
+      setTestResult({ ok: false, message: String(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const save = async () => {
+    const problem = validateApiForm();
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    if (!form) return;
     const ktRaw = form.keepTokens.trim();
     if (!/^\d+$/.test(ktRaw)) {
       setError("keep_tokens 需为非负整数");
@@ -259,10 +371,6 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       setError("每日预算需在 0–3600 之间（0 表示不限制）");
       return;
     }
-    if (!form.model.trim()) {
-      setError("模型名不能为空");
-      return;
-    }
     if (!form.effort.trim()) {
       setError("effort 不能为空");
       return;
@@ -270,17 +378,24 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
     setSaving(true);
     setError(null);
     try {
+      const typedKey = apiKeyInput.trim();
       const next = await api.saveSettings({
-        provider: form.provider.trim(),
+        providerKind: form.providerKind,
+        provider: effectiveProvider,
+        api: effectiveApi,
         model: form.model.trim(),
         effort: form.effort.trim(),
+        url: form.url.trim(),
+        apiKey: typedKey ? typedKey : null,
         keepTokens,
         dailyUsd,
         microphone: form.microphone.trim(),
         askFirst: form.askFirst,
         autoTalk: form.autoTalk,
       });
-      onSaved(next, `已保存${next.quickExists ? "，settings.quick.toml 已同步" : ""}；重启 TourPaw 后生效`);
+      setApiKeyInput("");
+      setTestResult(null);
+      onSaved(next, `已保存${typedKey ? "（API Key 已写入 .env）" : ""}${next.quickExists ? "，settings.quick.toml 已同步" : ""}；重启 TourPaw 后生效`);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -451,7 +566,6 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
     }
   };
 
-  const effortOptions = EFFORTS.includes(form.effort) ? EFFORTS : [form.effort, ...EFFORTS];
   const micOptions = [DEFAULT_MIC, ...mics];
   const micValue = form.microphone === "" ? DEFAULT_MIC : form.microphone;
   if (!micOptions.includes(micValue)) micOptions.push(micValue);
@@ -480,47 +594,137 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pt-2 pb-16">
-      <section className="panel p-3">
-        <div className="section-label mb-2">模型与 API</div>
-        <div className="grid grid-cols-[0.9fr_1.5fr] gap-2">
-          <div className="min-w-0 space-y-1">
-            <Label htmlFor="provider" className="field-label">provider</Label>
-            <Select value={form.provider} onValueChange={(v) => void changeProvider(v)} disabled={saving || loadingProvider}>
-              <SelectTrigger id="provider" className="h-8 w-full min-w-0 border-white/55 bg-white/25 text-[12px]"><SelectValue placeholder="选择 provider" /></SelectTrigger>
-              <SelectContent className="border-white/55 bg-[#f7f4fb] text-[#1c1c28]">{view.providers.map((p) => <SelectItem key={p} value={p} className="text-[12px]">{p}</SelectItem>)}</SelectContent>
-            </Select>
-          </div>
-          <div className="min-w-0 space-y-1">
-            <Label htmlFor="model" className="field-label">模型</Label>
-            <Input id="model" value={form.model} onChange={(e) => patch({ model: e.target.value })} className={cn(inputCls, "w-full font-mono text-[11.5px]")} placeholder="例如 deepseek-v4.1-flash-1214" title={form.model} />
-          </div>
+      <section className="panel space-y-2 p-3" data-testid="api-config-card">
+        <div className="flex items-center justify-between gap-2">
+          <div className="section-label">模型与 API（图形化配置）</div>
+          <span className="inline-flex items-center gap-1 rounded-full border border-[#0a7d4f]/25 bg-[#0a7d4f]/10 px-2 py-0.5 text-[10px] font-medium text-[#0a7d4f]">
+            <KeyRound className="size-2.5" />Key 不进 settings / 日志
+          </span>
         </div>
-        <div className="mt-2 grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-[0.85fr_1.35fr] gap-2">
           <div className="min-w-0 space-y-1">
-            <Label htmlFor="effort" className="field-label">effort（思考档位）</Label>
-            <Select value={form.effort} onValueChange={(v) => patch({ effort: v })} disabled={saving}>
-              <SelectTrigger id="effort" className="h-8 w-full border-white/55 bg-white/25 text-[12px]"><SelectValue placeholder="选择 effort" /></SelectTrigger>
+            <Label htmlFor="provider" className="field-label">服务商 provider</Label>
+            <Select value={form.providerKind} onValueChange={(v) => void changeProvider(v as ProviderKind)} disabled={saving || loadingProvider}>
+              <SelectTrigger id="provider" data-testid="provider-select" className="h-8 w-full min-w-0 border-white/55 bg-white/25 text-[12px]">
+                <SelectValue placeholder="选择 provider" />
+              </SelectTrigger>
               <SelectContent className="border-white/55 bg-[#f7f4fb] text-[#1c1c28]">
-                {effortOptions.map((v) => <SelectItem key={v} value={v} className="font-mono text-[12px]">{v}{v === "max" ? "（默认）" : ""}</SelectItem>)}
+                {PROVIDER_OPTIONS.map((p) => <SelectItem key={p.value} value={p.value} className="text-[12px]">{p.label}</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="model" className="field-label">模型名</Label>
+            <Input id="model" data-testid="model-input" value={form.model} onChange={(e) => patch({ model: e.target.value })} className={cn(inputCls, "w-full font-mono text-[11px]")} placeholder="例如 deepseek-v4.1-flash-1214" title={form.model} />
+          </div>
+        </div>
+        {form.providerKind === "custom" && (
+          <div className="grid grid-cols-2 gap-2">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="custom_name" className="field-label">自定义名称</Label>
+              <Input id="custom_name" data-testid="custom-name-input" value={form.customName} onChange={(e) => patch({ customName: e.target.value })} className={cn(inputCls, "font-mono text-[11.5px]")} placeholder="例如 my-proxy" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="api_protocol" className="field-label">接口协议</Label>
+              <Select value={form.api} onValueChange={(v) => patch({ api: v as ProviderProtocol })} disabled={saving}>
+                <SelectTrigger id="api_protocol" data-testid="protocol-select" className="h-8 w-full min-w-0 border-white/55 bg-white/25 text-[12px]"><SelectValue placeholder="选择协议" /></SelectTrigger>
+                <SelectContent className="border-white/55 bg-[#f7f4fb] text-[#1c1c28]">
+                  <SelectItem value="openai" className="text-[12px]">OpenAI 兼容（openai）</SelectItem>
+                  <SelectItem value="deepseek" className="text-[12px]">DeepSeek 兼容（deepseek）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        )}
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor="api_url" className="field-label">接口地址 URL</Label>
+          <Input id="api_url" data-testid="api-url-input" value={form.url} onChange={(e) => patch({ url: e.target.value })} className={cn(inputCls, "w-full font-mono text-[11px]")} placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" spellCheck={false} title={form.url} />
+        </div>
+        <div className="grid grid-cols-[1.15fr_0.85fr] gap-2">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="field-label">effort（三档）</span>
+              <span className="font-mono text-[10px] text-[rgba(28,28,40,0.56)]">{form.effort}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/25 p-1" data-testid="effort-tiers">
+              {EFFORT_TIERS.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  data-testid={`effort-${t.value}`}
+                  onClick={() => patch({ effort: t.value })}
+                  disabled={saving}
+                  className={cn(
+                    "h-7 rounded-lg text-[11px] font-medium transition-colors",
+                    form.effort === t.value ? "bg-white/60 text-[#1c1c28] shadow-sm" : "text-[rgba(28,28,40,0.68)] hover:bg-white/35",
+                  )}
+                >
+                  {t.label}<span className="ml-0.5 font-mono text-[9.5px] opacity-60">{t.hint}</span>
+                </button>
+              ))}
+            </div>
+            {!EFFORT_TIERS.some((t) => t.value === form.effort) && (
+              <div className="text-[10px] text-amber-700">当前为自定义值 {form.effort}，点击三档可覆盖</div>
+            )}
           </div>
           <div className="min-w-0 space-y-1">
             <Label htmlFor="keep_tokens" className="field-label">keep_tokens</Label>
             <Input id="keep_tokens" type="number" min={0} step={1000} value={form.keepTokens} onChange={(e) => patch({ keepTokens: e.target.value })} className={cn(inputCls, "font-mono")} />
           </div>
         </div>
-        <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-white/55 bg-white/25 px-2.5 py-1.5">
-          <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[rgba(28,28,40,0.86)]">
-            <KeyRound className="size-3.5 shrink-0 text-[rgba(28,28,40,0.56)]" />
-            <span className="shrink-0">API Key</span>
-            <Badge variant="outline" data-testid="key-status" title="只显示是否配置，永不显示明文" className={cn("h-5 shrink-0 rounded-md px-1.5 text-[10.5px] font-medium", form.keyConfigured ? "border-[#0a7d4f]/35 bg-[#0a7d4f]/10 text-[#0a7d4f]" : "border-amber-500/30 bg-amber-400/15 text-amber-700")}>
-              {form.keyConfigured ? "已配置" : "未配置"}
-            </Badge>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[rgba(28,28,40,0.86)]">
+              <KeyRound className="size-3.5 shrink-0 text-[rgba(28,28,40,0.56)]" />
+              <Label htmlFor="api_key" className="field-label">API Key</Label>
+              <Badge variant="outline" data-testid="key-status" title="只显示是否配置，永不显示明文" className={cn("h-5 shrink-0 rounded-md px-1.5 text-[10.5px] font-medium", form.keyConfigured || apiKeyInput.trim() ? "border-[#0a7d4f]/35 bg-[#0a7d4f]/10 text-[#0a7d4f]" : "border-amber-500/30 bg-amber-400/15 text-amber-700")}>
+                {form.keyConfigured ? "已配置" : apiKeyInput.trim() ? "待保存" : "未配置"}
+              </Badge>
+            </div>
+            <Button variant="outline" size="sm" className="secondary-action h-6 shrink-0 px-1.5 text-[10px]" onClick={() => void api.openFolder("env").catch((e) => setError(String(e)))} title="打开 .env 所在文件夹（不会显示 Key）">
+              <FolderOpen className="size-3" />打开 .env 目录
+            </Button>
           </div>
-          <Button variant="outline" size="sm" className="secondary-action h-7 shrink-0 px-2 text-[11px]" onClick={() => void api.openFolder("env").catch((e) => setError(String(e)))} title="打开 .env 所在文件夹（不会显示 Key）">
-            <FolderOpen className="size-3.5" />打开 .env 所在文件夹
+          <Input
+            id="api_key"
+            data-testid="api-key-input"
+            type="password"
+            autoComplete="new-password"
+            spellCheck={false}
+            value={apiKeyInput}
+            onChange={(e) => patchApiKey(e.target.value)}
+            className={cn(inputCls, "w-full font-mono text-[11.5px]")}
+            placeholder={form.keyConfigured ? "已保存（留空保持不变，输入新 key 可覆盖）" : "粘贴 API key（保存到 .env）"}
+          />
+          <div className="text-[10px] leading-relaxed text-[rgba(28,28,40,0.56)]">
+            Key 只保存到 <span className="font-mono text-[rgba(28,28,40,0.72)]">{effectiveKeyEnv}</span>（.env 或环境变量），不写入 settings.toml、不显示明文、不写日志；密码框留空不会改动已保存的 Key。
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" data-testid="btn-test-connection" className="secondary-action h-8 flex-1 text-[11.5px] font-medium" disabled={testing || saving || loadingProvider} onClick={() => void testConnection()}>
+            {testing ? <Loader2 className="size-3.5 animate-spin" /> : <Plug className="size-3.5" />}
+            {testing ? "测试中…" : "测试连接"}
           </Button>
+          <Button data-testid="btn-save-settings" className="primary-action h-8 flex-1 text-[11.5px] font-semibold" disabled={saving || testing || loadingProvider} onClick={() => void save()}>
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+            {saving ? "保存中…" : "保存设置"}
+          </Button>
+          {loadingProvider && <Loader2 className="size-3.5 animate-spin text-[rgba(28,28,40,0.56)]" />}
+        </div>
+        {testResult && (
+          <div
+            data-testid="api-test-result"
+            className={cn(
+              "flex items-start gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] leading-snug",
+              testResult.ok ? "border-[#0a7d4f]/30 bg-[#0a7d4f]/10 text-[#0a7d4f]" : "border-red-500/30 bg-red-500/10 text-red-700",
+            )}
+          >
+            {testResult.ok ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" /> : <AlertCircle className="mt-0.5 size-3.5 shrink-0" />}
+            <span className="min-w-0 break-words" data-testid="api-test-message">{testResult.message}</span>
+          </div>
+        )}
+        <div className="text-[10px] leading-relaxed text-[rgba(28,28,40,0.56)]">
+          当前实际 provider：<span className="font-mono">{effectiveProvider || "未填写"}</span> · 协议 <span className="font-mono">{effectiveApi}</span>；保存后重启 TourPaw 生效。
         </div>
       </section>
 
@@ -668,15 +872,12 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       {error && <div className="rounded-xl border border-red-400/40 bg-red-400/10 px-2.5 py-1.5 text-[11.5px] leading-relaxed break-words text-red-700">{error}</div>}
 
       <div className="flex items-center gap-2">
-        <Button data-testid="btn-save-settings" className="primary-action h-9 flex-1 text-[12px] font-semibold" disabled={saving || loadingProvider} onClick={() => void save()}>
-          {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}保存设置
-        </Button>
-        <Button variant="outline" className="secondary-action h-9 px-3 text-[12px]" disabled={saving || reloading} onClick={() => void reload()}>
-          {reloading ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}重新读取
+        <Button variant="outline" data-testid="btn-reload-settings" className="secondary-action h-9 w-full text-[12px]" disabled={saving || reloading} onClick={() => void reload()}>
+          {reloading ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}重新读取磁盘设置
         </Button>
       </div>
-      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]" title={view.settingsPath}>保存后写入 settings.toml（保留注释），重启 TourPaw 后生效，不影响当前会话。</div>
-      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v0.1.0 · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
+      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]" title={view.settingsPath}>API 设置的保存按钮在上方卡片内：写入 settings.toml（保留注释）与 .env（仅 Key），重启 TourPaw 后生效，不影响当前会话。</div>
+      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v0.2.0 · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
     </div>
   );
 }

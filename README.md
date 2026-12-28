@@ -12,7 +12,7 @@ TourPaw is a voice- and keyboard-controlled Windows desktop agent. Speak or type
 
 ## Features
 
-- **Models**: OpenAI (API key or ChatGPT plan), DeepSeek, or any Responses-compatible provider via `[provider.<name>]`. The fork is tested with Alibaba Cloud Bailian (`deepseek-v4.1-flash-1214`).
+- **Models**: OpenAI (API key or ChatGPT plan), DeepSeek, Alibaba Cloud Bailian, or any Responses-compatible provider via `[provider.<name>]`. Settings includes a harness-style graphical API panel (provider picker, password-masked API key, model, base URL, three-step effort, Test connection and Save), so editing `settings.toml` by hand is optional. The fork is tested with Alibaba Cloud Bailian (`deepseek-v4.1-flash-1214`).
 - **Speech / input**: hold `F8` to transcribe and submit, optional `auto_talk` VAD, Live (`gpt-live-1.2`) if configured, or type in the terminal / GUI. During task execution `auto_talk` keeps listening: new instructions are queued and run automatically after the current task finishes; saying “停” or a correction phrase interrupts the running task.
 - **Desktop GUI**: Tauri v2 + React + TypeScript + Tailwind. Status panel, settings editor, tray menu with **About TourPaw**, window minimizes to tray.
 - **HUD**: top status bar or a small floating icon with an elastic status bubble. Draggable, remembers position, click-through in icon mode, single merged status surface, excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
@@ -70,19 +70,29 @@ Result: `target\release\TourPaw.exe`. `tools/make_tourpaw_icons.py` regenerates 
 
 - **Tray menu**: open window, start dry run, stop, mute `auto_talk`, open logs folder, **关于 TourPaw**, quit.
 - **HUD forms**: status capsule (auto-fits content, configurable max width/scale/opacity) and small floating icon with a bubble that springs out from the icon side. Default is the compact status bar; switch in Settings or the HUD right-click menu.
-- **Settings page**: provider, model, effort, `keep_tokens`, API key status, budget, microphone, `ask_first`, `auto_talk`, three presets, HUD mode / size / opacity, glass switch and strength with live preview. Save writes `settings.toml` (preserving comments) and syncs `settings.quick.toml`; restart TourPaw to apply.
+- **Settings page**: graphical Model & API panel (provider: Bailian / DeepSeek / OpenAI / Custom; password-masked API key; model; base URL; effort tiers Fast `none` / Balanced `low` / Deep `max`; `keep_tokens`; Test connection; Save), plus budget, microphone, `ask_first`, `auto_talk`, HUD mode / size / opacity, glass switch and strength with live preview. Save writes `settings.toml` (preserving comments), stores the API key separately in `.env` beside it, and syncs `settings.quick.toml`; restart TourPaw to apply.
 
 ## Model configuration
 
-Keys are looked up in this order:
+### Graphical API configuration (recommended)
+
+Open TourPaw → **Settings** → **Model & API (graphical)**:
+
+1. **Provider**: choose **Bailian (Aliyun)**, **DeepSeek**, **OpenAI**, or **Custom**. The three presets fill in default model, base URL, effort and key variable name; for Custom enter a provider name and choose protocol `openai` or `deepseek`.
+2. Adjust **Model**, **URL**, **keep_tokens**, and pick one of the three **effort tiers** (Fast `none` / Balanced `low` / Deep `max`).
+3. Paste the key into the **API Key** password field (never echoed in plain text; leave blank when already configured to keep it). The UI shows the target variable, e.g. `DASHSCOPE_API_KEY` for Bailian or `TOURPAW_<NAME>_API_KEY` for Custom.
+4. Click **Test connection**: sends a minimal Responses API request using the current form's URL, model and key, then shows the HTTP status and latency. Failures are redacted and never include the key.
+5. Click **Save**: `settings.toml` receives only non-secret fields (`provider`, `api`, `auth = "api_key"`, `model`, `effort`, `url`, `key_env`, …); the API key is written to `.env` beside `settings.toml` (e.g. `DASHSCOPE_API_KEY=...`). Restart TourPaw to apply.
+
+Manual `settings.toml` editing still works (graphical save preserves comments). Key lookup order is unchanged:
 
 1. the environment variable named by `key_env` (for example `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`)
 2. the user environment in the registry (`HKCU\Environment`)
 3. a `.env` file beside `settings.toml` (see `.env.example`)
 
-Never put API keys in `settings.toml`. They are never logged and are removed from error messages.
+API keys are never stored in `settings.toml`, never displayed in plain text, and never logged; errors and connection-test output are redacted. Saving a new key updates only its line in `.env` and keeps other entries. If the same variable already exists in the process/user environment, that value still wins according to the lookup order above.
 
-Default providers live in `defaults/settings.toml` (`openai`, `deepseek`). Custom provider example for Alibaba Cloud Bailian:
+Default providers live in `defaults/settings.toml` (`openai`, `deepseek`). Alibaba Cloud Bailian also works as a custom provider (selecting Bailian in the GUI generates equivalent fields):
 
 ```toml
 [model]
@@ -149,6 +159,7 @@ Older screens stay in memory only. Logs are local and record length instead of s
 - **Provider compatibility**: SSE `data:` parsing with or without a space, direct Aliyun Bailian / DeepSeek Responses-style endpoint, exact `open_app` matching (Steam vs Steam++), first-press `F8` fallback, no user-takeover false positives from typing in the running console.
 - **Detour guards**: repeated-action / repeated-target fuse, completed-step ledger with verify-first handling, per-task `max_steps` / `max_task_s` limits, repeated-action accounting, stage benchmarks.
 - **Desktop GUI**: Tauri v2 + React GUI, tray menu, HUD status bar / floating icon + bubble, single merged status prompt (one status surface for transcribing/thinking), HUD size/opacity settings with live preview, capture exclusion.
+- **Graphical API configuration**: Settings integrates provider (Bailian / DeepSeek / OpenAI / Custom), password-masked API key, model, base URL, three effort tiers, Test connection and Save; keys go only to `.env` or environment variables, never `settings.toml`, UI plaintext, or logs.
 - **Appearance**: light solid default; optional light Acrylic glass via `window-vibrancy` + Windows SWCA with glass toggle, strength slider, drag fallback, rounded region clipping, glass-off solid fallback.
 - **Branding and packaging**: renamed to TourPaw (exe, window titles, tray tooltip, window metadata, About dialog), hand-drawn vector icon (minimal one-line hand + sound wave, black background with white stroke) rasterized to multi-size PNG/ICO and embedded, release checksum file, third-party license bundle.
 
