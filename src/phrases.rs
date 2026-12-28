@@ -39,6 +39,25 @@ pub fn is_tail(words: &str) -> bool {
 const CUES: [&str; 16] =
     ["不对", "不是", "错了", "算了", "等等", "等一下", "等下", "先别", "别点", "别动", "停一下", "停下", "取消", "不要", "说错", "改口"];
 
+/// 流式半句里已经出现明确的停手/改口信号：用于全双工插嘴在整句到达前立刻打断当前动作。
+pub fn barge_in(utterance: &str) -> bool {
+    if is_stop(utterance) {
+        return true;
+    }
+    let c = clean(utterance);
+    if c.is_empty() {
+        return false;
+    }
+    let starts = ["改口", "不对", "不是", "错了", "算了", "等等", "等一下", "等下", "先别", "别点", "别动", "不要", "取消", "说错", "停下", "停止", "快停", "住手", "停"];
+    if starts.iter().any(|p| c.starts_with(p)) {
+        // 避免“停车场/停止键”这类名词在开头误触发：停手类只认短句或带语气/指令的片段
+        if !c.starts_with("停") || c.chars().count() <= 4 || ["停下", "停止", "停住", "停一下", "先停", "快停"].iter().any(|p| c.starts_with(p)) {
+            return true;
+        }
+    }
+    CUES.iter().any(|cue| c.contains(cue))
+}
+
 /// Did the newest `added` bytes of `heard` complete a phrase that may turn the request around?
 pub fn turned_around(heard: &str, added: usize) -> bool {
     let old = heard.len() - added;
@@ -70,6 +89,16 @@ mod tests {
     fn the_tail_of_a_sentence_says_nothing_new() {
         assert!(is_tail("") && is_tail(" ") && is_tail("。") && is_tail("吧。") && is_tail("了啊"));
         assert!(!is_tail("别") && !is_tail("吧，再打开") && !is_tail("ok"));
+    }
+
+    #[test]
+    fn barge_in_fires_on_interruptions_but_not_on_nouns() {
+        for s in ["停", "停！", "等一下", "等等", "别点了", "改口，打开计算器", "不对，是微信", "算了", "取消", "停下", "先别动"] {
+            assert!(barge_in(s), "{s}");
+        }
+        for s in ["打开停车场", "停车场在哪", "打开计算器", "确认", "好的"] {
+            assert!(!barge_in(s), "{s}");
+        }
     }
 
     #[test]

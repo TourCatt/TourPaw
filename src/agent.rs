@@ -104,6 +104,8 @@ const TEXT_GONE: usize = 28;
 const TEACHING: Duration = Duration::from_secs(300);
 /// The question before a risky step, on the screen.
 const QUESTION: &str = "confirm";
+/// 危险点击确认时圈出目标位置的临时标注 id。
+const CLICK_QUESTION: &str = "confirm-click";
 
 /// The rest of an answer is given up if nothing of it has come in for so long after its last step was done.
 const ROW_WAIT: Duration = Duration::from_millis(500);
@@ -812,6 +814,8 @@ pub struct Agent {
     local_flight: Option<(u64, Instant, usize, Option<bool>)>,
     /// 上一条成功的本地滚动方向与时间：15 秒内才接受“再滚动一点”这类无方向追问（借鉴 opensky）。
     last_local_scroll: Option<(bool, Instant)>,
+    /// 步间预取的节流时间：动作执行/等画面时后台提前编码最新截图，下一步请求直接命中缓存。
+    prefetch_at: Option<Instant>,
     /// 当前半句语音的快通道状态；最多一个，过期/整句/完成后清掉。
     early: Option<EarlyRun>,
     /// 给慢脑验收的提醒：快通道已经提前做了哪个动作，整句后只验收不要重做。
@@ -989,6 +993,7 @@ impl Agent {
             auto: Default::default(),
             local_flight: None,
             last_local_scroll: None,
+            prefetch_at: None,
             early: None,
             early_note: None,
             sim_partials,
@@ -2096,20 +2101,21 @@ impl Agent {
             return;
         }
         self.log.ev("partial", json!({"id": id, "auto": auto, "chars": text.chars().count(), "text": self.log.private(text)}));
-        if !self.cfg.flow.early || !self.cfg.model.quick || self.session.is_none() || !self.whole() || self.paused.is_some() || self.confirm.is_some() || self.task.limit_hold {
-            return;
-        }
-        if self.acting.is_some() || self.marking.is_some() || self.look.is_some() || !self.flights.is_empty() {
-            return;
-        }
-        // 只在干净的新任务开头提前动作：已有任务进行中或刚完成的下一步由慢脑看画面决定，避免插队。
-        if !self.task.heard.trim().is_empty() || self.task.finished.is_some() || self.task.plan.pending_count() > 0 {
-            return;
-        }
-        let clean = if auto {
+        // 全双工插嘴（Freefall 思路）：自动监听期间，半句里一出现停手/改口信号就在整句到达前立刻停下当前动作。
+        // 先于环境音门控判断，否则“等一下/停”可能被当成闲聊丢掉；普通新指令仍走整句队列，不抢当前任务。
+        if auto {
             if self.auto_muted.load(Ordering::Relaxed) {
                 return;
             }
+            if (self.acting.is_some() || !self.flights.is_empty() || self.task_busy()) && phrases::barge_in(text) {
+                self.log.ev("barge_in", json!({"stage": "partial", "talk": id, "text": self.log.private(text)}));
+                self.queued_said.clear();
+                self.stop_task("语音插嘴打断");
+                say!("■ 已打断，听你说");
+                return;
+            }
+        }
+        let clean = if auto {
             let gate = crate::gate::Gate::from_audio(&self.cfg.audio);
             match gate.check(text) {
                 crate::gate::Decision::Drop(why) => {
@@ -2126,6 +2132,16 @@ impl Agent {
         };
         let clean = clean.trim();
         if clean.is_empty() {
+            return;
+        }
+        if !self.cfg.flow.early || !self.cfg.model.quick || self.session.is_none() || !self.whole() || self.paused.is_some() || self.confirm.is_some() || self.task.limit_hold {
+            return;
+        }
+        if self.acting.is_some() || self.marking.is_some() || self.look.is_some() || !self.flights.is_empty() {
+            return;
+        }
+        // 只在干净的新任务开头提前动作：已有任务进行中或刚完成的下一步由慢脑看画面决定，避免插队。
+        if !self.task.heard.trim().is_empty() || self.task.finished.is_some() || self.task.plan.pending_count() > 0 {
             return;
         }
         if let Some(e) = &self.early {
@@ -2150,7 +2166,7 @@ impl Agent {
     }
 
     fn launch_early_local(&mut self, talk: u64, partial: &str, action: Action) -> bool {
-        if !self.cfg.model.quick || self.cfg.provider.api != crate::config::Api::DeepSeek {
+        if !self.cfg.model.quick {
             return false;
         }
         if !crate::early::allowed(&action) {
@@ -2233,11 +2249,11 @@ impl Agent {
         }
     }
 
-    /// 本地确定性快速通道：整句话就是一条简单命令（打开记事本/计算器/Chrome，最大化/最小化/切换窗口）时，
-/// 不调用 quick/full 模型，直接合成一个 quick flight 交给执行器；执行成功且期间用户没改口就直接完成。
-    /// 只在百炼 DeepSeek 且开启 quick 通道时启用，不改动其它 provider 的既有行为。
+    /// 本地确定性快速通道：整句话就是一条简单命令（打开应用/滚动/固定快捷键）时，
+    /// 不调用模型，直接合成一个 quick flight 交给执行器；执行成功且期间用户没改口就直接完成。
+    /// 对所有 provider 生效（OpenSky 的本地快车道思路），不再绑定特定 provider。
     fn try_local_fast(&mut self, words: &str) -> bool {
-        if !self.cfg.model.quick || self.cfg.provider.api != crate::config::Api::DeepSeek {
+        if !self.cfg.model.quick {
             return false;
         }
         if self.acting.is_some() || self.confirm.is_some() || self.marking.is_some() || self.look.is_some() || self.task.limit_hold {
@@ -2587,13 +2603,14 @@ impl Agent {
                             a.closed = true;
                         }
                     }
-                    Action::AskConfirm { what } => {
+                    Action::AskConfirm { what, at } => {
                         // a whole sentence that has come since then is to be read first
                         let overtaken = f.known.heard < self.task.heard.len() && matches!(self.hearing, Hearing::Held(_));
                         if mine && self.confirm.is_none() && !overtaken {
                             f.won = true;
                             self.task.led_to(words, thought);
-                            self.start_confirm(id, call, what);
+                            let at_desktop = at.map(|(x, y)| frame.to_desktop(x, y, size));
+                            self.start_confirm(id, call, what, at_desktop);
                         }
                     }
                     Action::SwitchDisplay { screen } => {
@@ -3611,13 +3628,13 @@ impl Agent {
 
     // ---- confirmation and takeover ----
 
-    fn start_confirm(&mut self, id: u64, call: String, what: String) {
+    fn start_confirm(&mut self, id: u64, call: String, what: String, at: Option<(i32, i32)>) {
         self.interrupt();
         self.counter += 1;
         let step = self.counter as usize;
         let (say, or) = self.how_to_answer();
         say!("需要确认：{what}\n  {say}“确认”{or}或按 {} 执行，{say}“不要”{or}取消", keys::pretty(&self.cfg.hotkeys.confirm));
-        self.log.ev("confirm_asked", json!({"what": self.log.private(&what)}));
+        self.log.ev("confirm_asked", json!({"what": self.log.private(&what), "marked": at.is_some()}));
         self.task.steps.push(Step { flight: id, call, private: true, ..Step::plain(step, &format!("ask_confirm({what:?})"), "", "waiting for the user") });
         self.confirm = Some(Confirm { step, since: Instant::now(), heard: self.task.heard.len() });
         self.task.utterance.clear();
@@ -3629,6 +3646,13 @@ impl Agent {
             let place = Place { bounds: [x, y, x + f.w as f32, y + f.h as f32], scale };
             let shape = Shape::Text(self.free_place(&f, &look, scale));
             self.ink.post(Cmd::Put { id: QUESTION.into(), shape, text, look, stay: Stay::Keep, answer: true, with: None, place });
+            // 危险点击预览：模型给了目标位置时，先把将要点击的点圈出来再等确认。
+            if let Some((px, py)) = at {
+                let r = 28.0 * scale;
+                let rect = [px as f32 - r, py as f32 - r, px as f32 + r, py as f32 + r];
+                let ring = Look { color: Some(annotate::Rgb(255, 69, 58)), ..Look::default() };
+                self.ink.post(Cmd::Put { id: CLICK_QUESTION.into(), shape: Shape::Circle(rect), text: String::new(), look: ring, stay: Stay::Keep, answer: false, with: None, place });
+            }
         }
         if self.opts.execute {
             let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK) };
@@ -3639,6 +3663,7 @@ impl Agent {
     fn take_question(&mut self) -> Option<Confirm> {
         let c = self.confirm.take()?;
         self.ink.run(Cmd::Discard { id: QUESTION.into() });
+        self.ink.run(Cmd::Discard { id: CLICK_QUESTION.into() });
         Some(c)
     }
 
@@ -3891,6 +3916,14 @@ impl Agent {
             self.answer(true, "auto-confirmed (bench)");
         }
         self.show(now);
+        // 步间预取：当前动作在跑或等画面时，每 120ms 把最新截图的后台 JPEG 编码排上；
+        // 等真正 ask() 时同一帧已编码完成，直接命中 ShotCache。
+        if (self.acting.is_some() || self.task.waiting.is_some()) && self.prefetch_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(120)) {
+            if let Some(f) = self.picture() {
+                self.prefetch_at = Some(now);
+                self.vision.prefetch(&f);
+            }
+        }
         self.expire_early();
         self.sim_parts_tick(now);
         self.pump_queued_said();

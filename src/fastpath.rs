@@ -188,6 +188,32 @@ fn local(input: &str, prev_scroll: Option<bool>) -> Option<Action> {
     Some(Action::OpenApp { name: app.into() })
 }
 
+/// 一句里连说多条本地可执行命令时拆成有序子句（例如“打开Firefox然后打开抖音顺便打开微信”）。
+/// 只有每个子句都能独立命中本地快车道时才拆分；任何一条需要模型就整体返回空，交回模型处理。
+pub fn split_local(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut normalized = trimmed.to_string();
+    for sep in ["然后", "接着", "接下来", "顺便", "并且", "并", "再", "，", ",", "；", ";"] {
+        normalized = normalized.replace(sep, "\u{1f}");
+    }
+    let parts: Vec<String> = normalized
+        .split('\u{1f}')
+        .map(|c| c.trim().trim_matches(|ch: char| matches!(ch, '。' | '.' | '！' | '!' | '？' | '?' | '~' | '～' | '，' | ',' | '；' | ';')).to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return Vec::new();
+    }
+    if parts.iter().all(|p| parse(p).is_some()) {
+        parts
+    } else {
+        Vec::new()
+    }
+}
+
 /// 只有整句话就是一条简单命令时才匹配；复合指令、疑问句、未知应用、否定句一律交给模型。
 pub fn parse(text: &str) -> Option<Action> {
     local(text, None)
@@ -301,6 +327,16 @@ mod tests {
         // 过期不认（直接构造过期时间）
         let old = Some((true, Instant::now() - Duration::from_secs(16)));
         assert_eq!(parse_ctx("再滚动一点", old), None);
+    }
+
+    #[test]
+    fn split_local_breaks_compound_local_commands_and_strips_shunbian() {
+        assert_eq!(split_local("打开Firefox然后打开抖音"), vec!["打开Firefox", "打开抖音"]);
+        assert_eq!(split_local("打开Firefox然后打开抖音顺便打开微信"), vec!["打开Firefox", "打开抖音", "打开微信"]);
+        assert_eq!(split_local("打开Firefox，打开抖音；打开微信"), vec!["打开Firefox", "打开抖音", "打开微信"]);
+        // 含有任一段不是纯本地指令时不拆，交回模型
+        assert!(split_local("打开记事本然后输入你好").is_empty());
+        assert!(split_local("打开Firefox").is_empty());
     }
 
     #[test]

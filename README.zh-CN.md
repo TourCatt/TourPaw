@@ -13,7 +13,10 @@ TourPaw 是一个用语音或键盘控制 Windows 桌面的工具。你说要做
 ## 功能
 
 - **模型**：OpenAI（API key 或 ChatGPT 订阅）、DeepSeek、阿里云百炼，或通过 `[provider.<名称>]` 接入任意兼容 Responses 的服务。设置页提供 harness 式图形化配置（provider 选择、API Key 密码框、模型名、接口地址、effort 三档、测试连接与保存），不必手改 `settings.toml`；本 fork 实测阿里云百炼（`deepseek-v4.1-flash-1214`）。
-- **语音 / 输入**：按住 `F8` 转写提交；可选 `auto_talk` VAD；配置后可启用 Live（`gpt-live-1.2`）；也可在终端或 GUI 输入。任务执行期间 `auto_talk` 不关麦、持续监听：新指令自动排队并在当前任务完成后接着执行；说“停”或改口会立即打断当前任务。
+- **语音 / 输入**：按住 `F8` 转写提交；可选 `auto_talk` VAD；配置后可启用 Live（`gpt-live-1.2`）；也可在终端或 GUI 输入。任务执行期间 `auto_talk` 不关麦、持续监听：新指令自动排队并在当前任务完成后接着执行；半句里出现“停/等一下/改口”立即打断当前任务（全双工插嘴）。支持本地 SenseVoice 离线中文识别（详见“模型配置”）。
+- **本地快车道**：打开应用、滚动、固定快捷键对所有 provider 走本地毫秒级执行，不询问模型；一句里“打开 Firefox 然后打开抖音顺便打开微信”会拆成有序队列逐条执行。
+- **步间预取与危险点击预览**：动作执行/等画面时后台提前编码最新截图供下一步直接复用；危险点击确认前用红圈标出将要点击的位置。
+- **自动更新**：设置页“软件更新”检查 GitHub Release，下载经 Tauri updater + minisign 签名校验后替换便携 exe 并重启。
 - **桌面 GUI**：Tauri v2 + React + TypeScript + Tailwind。控制面板、设置页、带 **关于 TourPaw** 的托盘菜单；关窗口最小化到托盘。
 - **HUD**：顶部状态胶囊或悬浮小图标 + 弹性状态气泡。可拖动、记忆位置、小图标点击穿透、同一时刻只显示一个合并的状态提示、截图排除（`WDA_EXCLUDEFROMCAPTURE`）。
 - **外观**：默认实色浅色主题；可选 Windows Acrylic 毛玻璃（系统 GPU 模糊），设置里有毛玻璃开关和强度滑杆，关闭回退实色；拖动时临时降级避免掉帧。
@@ -112,6 +115,30 @@ live = ""
 
 语音方面，把 `[provider.*] live = ""` 设为按住说话，选择 `[transcribe.openai]` 或 `[transcribe.deepseek]`，需要时把 `url` 指向兼容的转写服务。开发者机器上的 `bailian_proxy.py` / `launch_sayhand.py` **不包含在本仓库**，请自行配置兼容端点或使用 OpenAI / DeepSeek 转写。
 
+### 本地 SenseVoice 离线中文识别（可选，省云端往返）
+
+在 `settings.toml` 里把转写切到本地（不配置也不会改你现有的 `settings`）：
+
+```toml
+[transcribe]
+type = "local"
+
+[transcribe.local]
+binary = "asr/sherpa-onnx-offline.exe"   # 相对 exe 所在目录，或写绝对路径
+model_dir = "asr/sensevoice"             # 含 model.int8.onnx / tokens.txt
+threads = 2
+```
+
+把 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 官方 Windows 预编译包的 `bin` 内容与 [SenseVoice int8 模型](https://github.com/FunAudioLLM/SenseVoice) 放到 `exe` 同目录 `asr/`（本机部署：`D:\sayhand\asr\`）。识别子进程用 `CREATE_NO_WINDOW` 隐藏运行，30 秒超时；无需 API key，音频不出本机。
+
+### 自动更新（Tauri updater）
+
+设置页底部“软件更新”卡片提供“检查更新 / 更新到 vX.Y.Z”：
+
+- 更新源：`https://github.com/TourCatt/TourPaw/releases/latest/download/latest.json`（Tauri updater 格式，包含版本、下载地址和 minisign 签名）。
+- 下载后由 `tauri-plugin-updater` 校验 minisign 签名；便携单 exe 版本退出后由隐藏 PowerShell 将新文件替换为 `TourPaw.exe` 并重启（旧文件保留为 `TourPaw.exe.old`）。
+- **签名密钥保管说明**：私钥只保存在发布者本机 `%USERPROFILE%\.tauri\tourpaw.key`（带口令），**不入库、不打进 exe、不发群**；公钥写入 `tauri.conf.json` 的 `plugins.updater.pubkey`。丢失私钥或口令后已安装客户端将无法验证后续更新，只能手动换新公钥并重新发布。发布新版本时用 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=... npx @tauri-apps/cli signer sign TourPaw.exe` 生成 `.sig`，并把签名写入 Release 的 `latest.json`。
+
 ## 快捷键
 
 | 快捷键 | 作用 |
@@ -144,7 +171,9 @@ live = ""
 
 ## 已知限制
 
-- 仅 Windows x64；exe 未签名，无安装包、无自动更新。
+- 仅 Windows x64；exe 未签名（Windows 证书），无安装包；自动更新走 GitHub Release + minisign 签名，便携 exe 靠退出后替换自身，若安装目录无写权限或替换被占用会失败并保留旧文件，可手动下载新 exe。
+- 本地 SenseVoice 模型约 280 MB，不打进 exe，需要单独下载放到 `asr/`；未部署时 `transcribe = "local"` 会明确报错提示路径。
+- 自动更新目前只面向便携版单 exe，不支持 MSI/NSIS 安装包回滚。
 - 界面与默认提示词中文优先；模型跟随你说话的语言。
 - 模型可能看错屏幕；本 fork 的步数/时长上限和重复动作熔断能止损，但不能保证结果正确。
 - 模型同一时刻只能看一块屏幕；截图最多 1920x1080 像素。
@@ -162,6 +191,7 @@ live = ""
 - **图形化 API 配置**：设置页集成 provider（百炼 / DeepSeek / OpenAI / 自定义）、API Key 密码框、模型名、接口地址、effort 三档、测试连接与保存；Key 只写 `.env` 或环境变量，不进 `settings.toml`、不回显、不写日志。
 - **外观**：默认实色浅色；可选浅色毛玻璃，基于 `window-vibrancy` + Windows SWCA，支持开关、强度滑杆、拖动临时降级、圆角区域裁剪和关闭实色回退。
 - **品牌与打包**：更名 TourPaw（exe、窗口标题、托盘提示、窗口属性、关于对话框），自绘矢量图标（极简一笔画手 + 声波，黑底白线）转多尺寸 PNG/ICO 嵌入 exe，Release 附校验值，补第三方许可证清单。
+- **核心流畅（v0.3.0）**：① 小图标气泡展开时仍可拖动（拖时自动收起气泡）；② 执行期间不关麦，连说的新指令排队并在当前任务完成后依次自动执行（支持一句“然后/顺便”拆多条本地命令），说“停/改口”立即打断；③ 设置页图形化 API 配置保持可用；④ 全双工插嘴打断（半句出现停手/改口信号先于环境音门控立即停当前动作）；⑤ 本地快车道（打开应用、滚动、固定快捷键对所有 provider 本地毫秒执行，不询问模型）；⑥ 本地 SenseVoice 离线中文识别；⑦ 危险点击前位置预览（`ask_confirm(x, y)` 在确认前用红圈标出目标）；⑧ 步间预取（动作/等画面时后台提前编码下一步 JPEG）；⑨ Tauri updater 接 GitHub Release + minisign 签名校验；⑩ REA 分析尝试 + 源码核对 Freefall/OpenSky 时序（如实记录 REA 能力限制，只借思路不抄代码）。
 
 ## 第三方致谢与许可证
 
@@ -178,6 +208,10 @@ live = ""
 | [Johnixr/peeky](https://github.com/Johnixr/peeky) | MIT | 点击穿透悬浮 HUD 思路 |
 | [HuseynDeveloper/Mintu](https://github.com/HuseynDeveloper/Mintu) | MIT | 悬浮形态切换 / 弹簧过渡思路 |
 | [tauri-apps/window-vibrancy](https://github.com/tauri-apps/window-vibrancy) | MIT OR Apache-2.0 | 官方 Windows Acrylic/Mica API（以 crate `window-vibrancy` 引入） |
+| [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) | MIT | 全双工插嘴：半句出现停手/改口立即中断当前动作 |
+| [saadkamal/opensky](https://github.com/saadkamal/opensky) | MIT | 本地命令短路与 effect 风险分级（本轮扩展为全 provider 本地快车道 + 连续指令拆分） |
+| 灵驭（SenseVoice 本地识别方案） | 仅思路借鉴，未引入源码 | 本地 SenseVoice 中文离线识别（推理用 sherpa-onnx Apache-2.0 + SenseVoice MIT 官方发布包） |
+| [tauri-apps/tauri-plugin-updater](https://github.com/tauri-apps/plugins-workspace) | MIT OR Apache-2.0 | Tauri updater 协议 + minisign 签名校验（以 crate `tauri-plugin-updater` 引入） |
 
 Rust 依赖的许可证全文由 `python tools/third_party.py THIRD-PARTY-LICENSES.txt` 汇总在 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)。前端 npm 依赖（React、Radix UI、lucide-react、Tailwind CSS、Vite 等）遵循各自许可证，见 `web/package-lock.json` 及各包许可证文件。
 

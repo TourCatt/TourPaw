@@ -209,6 +209,14 @@ export interface RuntimeInfo {
   selftest: string | null;
 }
 
+export interface UpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  version: string | null;
+  notes: string | null;
+  date: string | null;
+}
+
 export type ActionName = "start_dry" | "start_exec" | "stop" | "pause" | "mute" | "quit";
 export type WindowAction = "minimize" | "hide" | "show" | "drag" | "quit";
 export type HudAction = "drag" | "show_main";
@@ -247,6 +255,10 @@ export const api = {
   hudBackdrop: () => invoke<string | null>("hud_backdrop"),
   saveHudIcon: (dataUrl: string) => invoke<SettingsView>("save_hud_icon", { dataUrl }),
   openFolder: (kind: "env" | "logs" | "settings") => invoke<void>("open_folder", { kind }),
+  checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  installUpdate: () => invoke<string>("install_update"),
+  onUpdateProgress: (handler: (p: { chunk: number; total: number | null }) => void): Promise<UnlistenFn> =>
+    listen<{ chunk: number; total: number | null }>("update-progress", (event) => handler(event.payload)),
   windowAction: (action: WindowAction) => invoke<void>("window_action", { action }),
   onState: (handler: (snap: Snapshot) => void): Promise<UnlistenFn> =>
     listen<Snapshot>("state", (event) => handler(event.payload)),

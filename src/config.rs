@@ -248,7 +248,17 @@ pub struct Live {
     pub key_env: String,
 }
 
-lines!(TranscribeLines { model: String, url: String, key_env: String, languages: Vec<String>, keywords: Vec<String>, usd_per_hour: f64 });
+lines!(TranscribeLines { model: String, url: String, key_env: String, languages: Vec<String>, keywords: Vec<String>, usd_per_hour: f64, binary: String, model_dir: String, threads: u32 });
+
+/// 本地离线 SenseVoice（sherpa-onnx CLI）配置。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalTranscribe {
+    /// sherpa-onnx-offline.exe 路径；空：可执行文件同目录的 asr/sherpa-onnx-offline.exe。
+    pub binary: Option<String>,
+    /// SenseVoice 模型目录（含 model.int8.onnx 与 tokens.txt）；空：可执行文件同目录的 asr/sensevoice。
+    pub model_dir: Option<String>,
+    pub threads: u32,
+}
 
 /// Turns speech into text, a whole recording at a time.
 #[derive(Clone, Debug)]
@@ -262,6 +272,14 @@ pub struct Transcribe {
     /// Names it should know how to write.
     pub keywords: Vec<String>,
     pub usd_per_hour: f64,
+    /// Some: 使用本地 SenseVoice 离线识别，不发起任何 HTTP 请求，也不需要 API key。
+    pub local: Option<LocalTranscribe>,
+}
+
+impl Transcribe {
+    pub fn is_local(&self) -> bool {
+        self.local.is_some()
+    }
 }
 
 section!(Budget { daily_usd: f64 = 0.0, total_usd: f64 = 0.0 });
@@ -403,7 +421,20 @@ impl Config {
     /// are written down.
     pub fn transcriber(&self) -> Result<Transcribe, String> {
         let name = self.provider.transcribe.trim();
-        let api = Api::named(name).ok_or_else(|| format!("[provider.{}] transcribe = \"{name}\" 不支持，可用：{OPENAI}、{DEEPSEEK}", self.provider.name))?;
+        if name.eq_ignore_ascii_case("local") || name.eq_ignore_ascii_case("sensevoice") {
+            let l = self.transcribe.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case("local") || n.trim().eq_ignore_ascii_case("sensevoice")).map(|(_, l)| l.clone()).unwrap_or_default();
+            return Ok(Transcribe {
+                api: Api::OpenAi,
+                model: l.model.unwrap_or_else(|| "SenseVoiceSmall".into()),
+                url: String::new(),
+                key_env: String::new(),
+                languages: l.languages.unwrap_or_else(|| vec!["zh".into()]),
+                keywords: l.keywords.unwrap_or_default(),
+                usd_per_hour: 0.0,
+                local: Some(LocalTranscribe { binary: l.binary, model_dir: l.model_dir, threads: l.threads.unwrap_or(2).clamp(1, 32) }),
+            });
+        }
+        let api = Api::named(name).ok_or_else(|| format!("[provider.{}] transcribe = \"{name}\" 不支持，可用：{OPENAI}、{DEEPSEEK}、local（本地 SenseVoice）", self.provider.name))?;
         let l = self.transcribe.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name)).map(|(_, l)| l.clone()).unwrap_or_default();
         let home = if self.provider.api == api { self.provider.clone() } else { self.named(api.name())? };
         let (model, usd) = if api == Api::OpenAi { ("gpt-transcribe", 0.27) } else { ("asr", 0.058) };
@@ -415,6 +446,7 @@ impl Config {
             languages: l.languages.unwrap_or_default(),
             keywords: l.keywords.unwrap_or_default(),
             usd_per_hour: l.usd_per_hour.unwrap_or(usd),
+            local: None,
         })
     }
 
@@ -422,10 +454,14 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         let (b, live, transcriber) = (&self.provider, self.duplex(), self.transcriber()?);
         let section = format!("[provider.{}]", b.name);
-        if let Some(n) = self.transcribe.keys().find(|n| Api::named(n).is_none()) {
-            return Err(format!("[transcribe.{n}] 不支持，可用：{OPENAI}、{DEEPSEEK}"));
+        if let Some(n) = self.transcribe.keys().find(|n| Api::named(n).is_none() && !n.eq_ignore_ascii_case("local") && !n.eq_ignore_ascii_case("sensevoice")) {
+            return Err(format!("[transcribe.{n}] 不支持，可用：{OPENAI}、{DEEPSEEK}、local"));
         }
-        for (place, url) in [(section.as_str(), &b.url), ("[live]", live.as_ref().map_or(&b.url, |l| &l.url)), ("[transcribe]", &transcriber.url)] {
+        let mut urls = vec![(section.as_str(), &b.url), ("[live]", live.as_ref().map_or(&b.url, |l| &l.url))];
+        if !transcriber.is_local() {
+            urls.push(("[transcribe]", &transcriber.url));
+        }
+        for (place, url) in urls {
             if !(url.starts_with("https://") || url.starts_with("http://")) {
                 return Err(format!("{place} url 应以 https:// 或 http:// 开头，当前为 \"{url}\""));
             }
@@ -436,7 +472,11 @@ impl Config {
         if b.auth == AuthMode::Chatgpt && (b.api != Api::OpenAi || b.url.trim_end_matches('/') != OPENAI_URL) {
             return Err(format!("{section} auth = \"chatgpt\" 只能用于 {OPENAI}，且 url 必须是 {OPENAI_URL}"));
         }
-        for (place, key) in [(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env)), ("[transcribe]", &transcriber.key_env)] {
+        let mut keys = vec![(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env))];
+        if !transcriber.is_local() {
+            keys.push(("[transcribe]", &transcriber.key_env));
+        }
+        for (place, key) in keys {
             if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with("sk") {
                 return Err(format!("{place} key_env 应为环境变量名，例如 \"{}\"，不能是 key 本身", Provider::of(b.api).key_env));
             }
@@ -531,6 +571,18 @@ mod tests {
             assert_eq!(format!("{a:?}"), format!("{b:?}"));
         }
         assert_eq!(format!("{:?}", read("").unwrap().provider), format!("{:?}", Config::default().provider));
+    }
+
+    #[test]
+    fn local_sensevoice_transcriber_needs_no_key_or_url() {
+        let c = read("[model]\nprovider = \"deepseek\"\n[provider.deepseek]\ntranscribe = \"local\"\n[transcribe.local]\nbinary = \"asr/sherpa-onnx-offline.exe\"\nmodel_dir = \"asr/sensevoice\"\nthreads = 99").unwrap();
+        let t = c.transcriber().unwrap();
+        assert!(t.is_local());
+        assert!(t.url.is_empty() && t.key_env.is_empty() && t.usd_per_hour == 0.0);
+        assert_eq!(t.model, "SenseVoiceSmall");
+        let l = t.local.as_ref().unwrap();
+        assert_eq!(l.threads, 32, "threads clamped");
+        assert_eq!(l.binary.as_deref(), Some("asr/sherpa-onnx-offline.exe"));
     }
 
     #[test]

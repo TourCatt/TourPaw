@@ -11,6 +11,7 @@ use crate::log::Log;
 use crate::level_meter::VOICE;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// DeepSeek takes at most 120 seconds at a time. What is longer goes in pieces of at most this many samples.
@@ -115,22 +116,36 @@ fn text(answer: &Value) -> Option<String> {
 
 pub struct Transcriber {
     http: reqwest::Client,
-    key: Key,
+    key: Option<Key>,
     to: Transcribe,
+    /// 本地 SenseVoice 不支持并发启动多个 CLI：半句识别单飞，忙时直接返回空串。
+    partial_busy: AtomicBool,
 }
 
 impl Transcriber {
     pub fn new(to: Transcribe, key: Key) -> Result<Self> {
-        Ok(Self { http: crate::vision::client()?, key, to })
+        Ok(Self { http: crate::vision::client()?, key: Some(key), to, partial_busy: AtomicBool::new(false) })
+    }
+
+    /// 本地离线 SenseVoice：不需要 API key，也不创建 HTTP 调用。
+    pub fn new_local(to: Transcribe) -> Result<Self> {
+        Ok(Self { http: crate::vision::client()?, key: None, to, partial_busy: AtomicBool::new(false) })
     }
 
     /// Who does it.
     pub fn name(&self) -> String {
-        format!("{} {}", self.to.api.name(), self.to.model)
+        if self.to.is_local() {
+            format!("local SenseVoice {}", self.to.model)
+        } else {
+            format!("{} {}", self.to.api.name(), self.to.model)
+        }
     }
 
     /// Open the connection ahead of the first recording.
     pub async fn warm(&self) {
+        if self.to.is_local() {
+            return;
+        }
         let _ = self.http.get(at(&self.to.url, "models")).send().await;
     }
 
@@ -139,7 +154,26 @@ impl Transcriber {
         let t0 = Instant::now();
         let all = pieces(sound);
         let n = all.len();
-        let went = futures_util::future::try_join_all(all.into_iter().map(|p| self.one(p, ledger))).await;
+        // 本地 CLI 每次都要加载模型：逐段串行，避免同时开多个进程抢 CPU。
+        let went = if self.to.is_local() {
+            let mut out = Vec::with_capacity(n);
+            let mut err = None;
+            for p in all {
+                match self.one(p, ledger).await {
+                    Ok(t) => out.push(t),
+                    Err(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                }
+            }
+            match err {
+                Some(e) => Err(e),
+                None => Ok(out),
+            }
+        } else {
+            futures_util::future::try_join_all(all.into_iter().map(|p| self.one(p, ledger))).await
+        };
         let ms = t0.elapsed().as_millis() as u64;
         let seconds = sound.len() as f64 / RATE as f64;
         match went {
@@ -149,7 +183,7 @@ impl Transcriber {
                 Ok(t)
             }
             Err(e) => {
-                let e = self.key.redact(&format!("{e:#}"));
+                let e = self.redact(&format!("{e:#}"));
                 log.ev("not_written_down", json!({"ms": ms, "seconds": seconds, "pieces": n, "by": self.name(), "error": e}));
                 bail!("{e}")
             }
@@ -158,14 +192,32 @@ impl Transcriber {
 
     /// 半句流式转写：只送一段当前音频，不记 `written_down`（后续整句仍走 write_down）。
     pub async fn partial(&self, sound: &[i16], ledger: &Ledger) -> Result<String> {
+        if self.to.is_local() {
+            if self.partial_busy.swap(true, Ordering::AcqRel) {
+                return Ok(String::new());
+            }
+            let got = self.one(sound, ledger).await;
+            self.partial_busy.store(false, Ordering::Release);
+            return got;
+        }
         self.one(sound, ledger).await
     }
 
+    fn redact(&self, s: &str) -> String {
+        match &self.key {
+            Some(k) => k.redact(s),
+            None => crate::key::Key::redact_text(s),
+        }
+    }
+
     async fn one(&self, sound: &[i16], ledger: &Ledger) -> Result<String> {
+        if let Some(local) = &self.to.local {
+            return self.one_local(sound, local).await;
+        }
         let (url, fields) = request(&self.to);
         let body = bytes::Bytes::from(form(&fields, &wav(sound)));
         let ask = async || -> Result<(reqwest::StatusCode, String)> {
-            let r = self.http.post(&url).header("Authorization", self.key.bearer()).header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}")).body(body.clone()).send();
+            let r = self.http.post(&url).header("Authorization", self.key.as_ref().context("缺少 API key")?.bearer()).header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}")).body(body.clone()).send();
             let r = tokio::time::timeout(PATIENCE, r).await.context("请求超时")??;
             Ok((r.status(), tokio::time::timeout(PATIENCE, r.text()).await.context("回答中断")??))
         };
@@ -183,6 +235,108 @@ impl Transcriber {
         ledger.charge("transcribe", seconds / 3600.0 * self.to.usd_per_hour, json!({"model": self.name(), "seconds": seconds}));
         serde_json::from_str(&answer).ok().as_ref().and_then(text).context("响应中没有文字")
     }
+
+    async fn one_local(&self, sound: &[i16], local: &crate::config::LocalTranscribe) -> Result<String> {
+        let bytes = wav(sound);
+        let (binary, model_dir, threads) = (local.binary.clone(), local.model_dir.clone(), local.threads);
+        tokio::task::spawn_blocking(move || run_sensevoice(&bytes, binary.as_deref(), model_dir.as_deref(), threads)).await?
+    }
+}
+
+/// 本地 SenseVoice CLI 的路径：配置优先，否则 exe 同目录 asr/ 下。
+fn local_paths(binary: Option<&str>, model_dir: Option<&str>) -> (std::path::PathBuf, std::path::PathBuf) {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let user = |s: &str| {
+        let p = std::path::PathBuf::from(s);
+        if p.is_absolute() { p } else { exe_dir.join(p) }
+    };
+    let bin = binary.filter(|s| !s.trim().is_empty()).map(user).unwrap_or_else(|| exe_dir.join("asr").join("sherpa-onnx-offline.exe"));
+    let model = model_dir.filter(|s| !s.trim().is_empty()).map(user).unwrap_or_else(|| exe_dir.join("asr").join("sensevoice"));
+    (bin, model)
+}
+
+/// 跑一次 sherpa-onnx-offline 并解析输出 JSON；Windows 下隐藏控制台窗口，超时 30 秒。
+fn run_sensevoice(wav_bytes: &[u8], binary: Option<&str>, model_dir: Option<&str>, threads: u32) -> Result<String> {
+    let (bin, model) = local_paths(binary, model_dir);
+    if !bin.exists() {
+        bail!("找不到本地 SenseVoice 可执行文件：{}（检查 [transcribe.local] binary 或 exe 同目录 asr/）", bin.display());
+    }
+    let tokens = model.join("tokens.txt");
+    let model_file = if model.join("model.int8.onnx").exists() { model.join("model.int8.onnx") } else { model.join("model.onnx") };
+    if !tokens.exists() || !model_file.exists() {
+        bail!("找不到 SenseVoice 模型文件：{} 或 {}（检查 [transcribe.local] model_dir）", tokens.display(), model_file.display());
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("tourpaw-asr-{}-{stamp}.wav", std::process::id()));
+    std::fs::write(&tmp, wav_bytes).with_context(|| format!("无法写入临时音频 {}", tmp.display()))?;
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.arg(format!("--tokens={}", tokens.display()));
+    cmd.arg(format!("--sense-voice-model={}", model_file.display()));
+    cmd.arg("--sense-voice-language=zh");
+    cmd.arg("--sense-voice-use-itn=1");
+    cmd.arg(format!("--num-threads={}", threads.clamp(1, 32)));
+    cmd.arg(&tmp);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：隐藏子进程，不抢焦点
+    }
+    let mut child = cmd.spawn().with_context(|| format!("无法启动 {}", bin.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break s,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = std::fs::remove_file(&tmp);
+                bail!("本地 SenseVoice 识别超时（30 秒）");
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let out = child.wait_with_output().context("读取 SenseVoice 输出失败")?;
+    let _ = std::fs::remove_file(&tmp);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !status.success() {
+        bail!("SenseVoice 退出码 {:?}：{}{}", status.code(), stdout.chars().take(200).collect::<String>(), stderr.chars().take(200).collect::<String>());
+    }
+    // sherpa-onnx 把日志和识别 JSON 都写到 stderr（stdout 为空），两路都找一遍。
+    sensevoice_text(&stdout).or_else(|| sensevoice_text(&stderr)).context("SenseVoice 输出中没有识别文字")
+}
+
+/// 从 sherpa-onnx-offline 的 stdout 里取出 JSON 行的 `text`，并清理 SenseVoice 的 `<|...|>` 标记。
+fn sensevoice_text(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let Some(start) = line.find('{') else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line[start..]) else { continue };
+        if let Some(t) = v["text"].as_str() {
+            let clean = clean_sensevoice(t);
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn clean_sensevoice(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find("<|") {
+        out.push_str(&rest[..a]);
+        if let Some(b) = rest[a + 2..].find("|>") {
+            rest = &rest[a + 2 + b + 2..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
 }
 
 #[cfg(test)]
@@ -252,7 +406,7 @@ pub mod tests {
     }
 
     pub fn to(api: Api, url: &str) -> Transcribe {
-        Transcribe { api, model: "m1".into(), url: url.into(), key_env: String::new(), languages: vec!["zh".into(), "en".into()], keywords: vec!["记事本".into()], usd_per_hour: 3.6 }
+        Transcribe { api, model: "m1".into(), url: url.into(), key_env: String::new(), languages: vec!["zh".into(), "en".into()], keywords: vec!["记事本".into()], usd_per_hour: 3.6, local: None }
     }
 
     struct Desk {
@@ -348,6 +502,26 @@ pub mod tests {
         assert_eq!(t, first.iter().map(|n| format!("第{n}段。")).collect::<String>());
         assert_eq!(first.len(), 3);
         assert!((d.ledger.spent().0 - sound.len() as f64 / S as f64 / 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn local_sensevoice_output_is_parsed_and_cleaned() {
+        let out = "some log line\n{\"lang\": \"<|zh|>\", \"text\": \"<|zh|><|NEUTRAL|><|Speech|>打开火狐浏览器。\"}\n";
+        assert_eq!(sensevoice_text(out).as_deref(), Some("打开火狐浏览器。"));
+        assert_eq!(clean_sensevoice("<|zh|><|NEUTRAL|> 你好 <|itn|>"), "你好");
+        assert_eq!(sensevoice_text("no json here"), None);
+        assert_eq!(sensevoice_text("{\"text\":\"<|zh|>\"}"), None);
+    }
+
+    /// 真机集成检查（默认跳过）：设置 TOURPAW_ASR_LIVE_WAV 后调用本机已部署的 sherpa-onnx + SenseVoice。
+    #[test]
+    fn local_sensevoice_live_if_configured() {
+        let Ok(wav_path) = std::env::var("TOURPAW_ASR_LIVE_WAV") else { return };
+        let bytes = std::fs::read(&wav_path).unwrap();
+        let bin = std::env::var("TOURPAW_ASR_BIN").ok();
+        let model = std::env::var("TOURPAW_ASR_MODEL_DIR").ok();
+        let text = run_sensevoice(&bytes, bin.as_deref(), model.as_deref(), 2).unwrap();
+        assert!(text.contains("火狐") || text.contains("浏览器"), "{text}");
     }
 
     #[tokio::test]

@@ -421,10 +421,8 @@ export function Hud() {
 
   const onIconMouseDown = (e: React.MouseEvent) => {
     if (prefs.mouseThrough || e.button !== 0) return;
-    if (layout.expanded) {
-      hideBubble();
-      return;
-    }
+    // 气泡展开时也允许按住图标拖动：后端 hud_action("drag") 会先收起气泡再进入拖动，
+    // 避免以前只收起气泡、拖动事件被吞掉导致图标拖不动。
     void api.hudAction("drag").catch((err) => console.error("hud drag failed", err));
   };
 

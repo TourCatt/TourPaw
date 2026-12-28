@@ -1,6 +1,6 @@
 [package]
 name = "TourPaw"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -27,6 +27,7 @@ opus = "=0.4.0"
 bytes = "1.12.2"
 toml_edit = "0.25.22"
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-updater = "2"
 window-vibrancy = "0.8.1"
 
 [build-dependencies]

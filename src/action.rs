@@ -56,7 +56,8 @@ pub enum Action {
     /// Between two steps of one answer: the next one comes this long after the one before.
     Pause { ms: u64 },
     Wait { on: WaitFor },
-    AskConfirm { what: String },
+    /// 危险动作确认；at 为截图坐标（可选）：会在屏幕上先标出点击位置再问用户（DeskDive 点击预览思路）。
+    AskConfirm { what: String, at: Option<(i32, i32)> },
     /// Look at another display; 1 is the primary one.
     SwitchDisplay { screen: i32 },
     /// See earlier screens again.
@@ -185,7 +186,7 @@ impl Action {
                 "step" => WaitFor::Step,
                 _ => WaitFor::User,
             } },
-            "ask_confirm" => Self::AskConfirm { what: s("what")? },
+            "ask_confirm" => Self::AskConfirm { what: s("what")?, at: n("x").zip(n("y")) },
             "switch_display" => Self::SwitchDisplay { screen: n("screen")? },
             "look_back" => Self::LookBack { pages: f.get("pages")?.as_array()?.iter().map(|v| v.as_i64().map(|v| v as i32)).collect::<Option<_>>()? },
             "look_closer" => {
@@ -328,7 +329,7 @@ impl Action {
             Self::Pause { ms } => format!("暂停 {} 秒", *ms as f64 / 1000.0),
             Self::Wait { on: WaitFor::Screen } => "等画面停稳".into(),
             Self::Wait { .. } => "等待".into(),
-            Self::AskConfirm { what } => format!("请求确认：{what}"),
+            Self::AskConfirm { what, .. } => format!("请求确认：{what}"),
             Self::SwitchDisplay { screen } => format!("切换到屏幕 {screen}"),
             Self::LookBack { .. } => "查看之前的画面".into(),
             Self::LookCloser { part: None } => "请求清晰截图".into(),
@@ -368,7 +369,10 @@ impl Action {
             Self::OpenApp { name } => format!("open_app({name:?})"),
             Self::Pause { ms } => format!("pause({ms})"),
             Self::Wait { on } => format!("wait({on:?})"),
-            Self::AskConfirm { what } => format!("ask_confirm({what:?})"),
+            Self::AskConfirm { what, at } => match at {
+                Some((x, y)) => format!("ask_confirm({what:?}, at=({x}, {y}))"),
+                None => format!("ask_confirm({what:?})"),
+            },
             Self::SwitchDisplay { screen } => format!("switch_display({screen})"),
             Self::LookBack { pages } => format!("look_back({})", pages.iter().map(i32::to_string).collect::<Vec<_>>().join(", ")),
             Self::LookCloser { part: None } => "look_closer".into(),
@@ -557,7 +561,11 @@ pub fn tools(p: &Prompts, case: Case) -> Value {
     }
     all.push(f("look_back", json!({"pages": {"type": "array", "items": int}})));
     if case.ask_first {
-        all.push(f("ask_confirm", json!({"what": string})));
+        all.push(f("ask_confirm", json!({
+            "what": string,
+            "x": {"type": ["integer", "null"], "description": p.tool("confirm_x")},
+            "y": {"type": ["integer", "null"], "description": p.tool("confirm_y")}
+        })));
     }
     all.push(f("reply", json!({"x": maybe, "y": maybe, "size": size, "color": color, "plate": plate, "stay": stay,
         "text": {"type": "string", "description": p.tool("reply_text")}, "finished": {"type": "boolean"}})));

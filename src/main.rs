@@ -215,6 +215,9 @@ fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing> {
         return Ok(Hearing::Always { live, key, http: http.clone() });
     }
     let to = cfg.transcriber().map_err(anyhow::Error::msg)?;
+    if to.is_local() {
+        return Ok(Hearing::Held(Some(Arc::new(transcriber::Transcriber::new_local(to)?))));
+    }
     Ok(Hearing::Held(match cfg.key(&to.key_env) {
         Ok(k) => Some(Arc::new(transcriber::Transcriber::new(to, k)?)),
         Err(e) => {
@@ -250,7 +253,7 @@ fn check(cfg: &config::Config) -> Result<()> {
     println!("模型：{}，{}，{credentials}", describe(b), b.url);
     match (cfg.duplex(), cfg.transcriber()) {
         (Some(l), _) => println!("语音：{}（{}），{}，{}", l.model, if l.watch { "音频和屏幕" } else { "仅音频" }, l.url, key(&l.key_env)),
-        (None, Ok(t)) => println!("语音：按住 {}，{} {}，{}，{}{}", keys::pretty(&cfg.hotkeys.talk), t.api.name(), t.model, t.url, key(&t.key_env), if cfg.audio.auto_talk { format!("（auto_talk：开着，门控 {}{}）", match cfg.audio.auto_talk_gate { config::AutoTalkGate::Off => "off", config::AutoTalkGate::Intent => "intent", config::AutoTalkGate::Wake => "wake" }, if cfg.audio.auto_talk_gate == config::AutoTalkGate::Wake { format!("，唤醒词“{}”", cfg.audio.auto_talk_wake_word) } else { String::new() }) } else { String::new() }),
+        (None, Ok(t)) => println!("语音：按住 {}，{} {}，{}，{}{}", keys::pretty(&cfg.hotkeys.talk), t.api.name(), t.model, t.url, if t.is_local() { "本地离线（无需 key）".to_string() } else { key(&t.key_env) }, if cfg.audio.auto_talk { format!("（auto_talk：开着，门控 {}{}）", match cfg.audio.auto_talk_gate { config::AutoTalkGate::Off => "off", config::AutoTalkGate::Intent => "intent", config::AutoTalkGate::Wake => "wake" }, if cfg.audio.auto_talk_gate == config::AutoTalkGate::Wake { format!("，唤醒词“{}”", cfg.audio.auto_talk_wake_word) } else { String::new() }) } else { String::new() }),
         (None, Err(e)) => println!("语音：{e}"),
     }
     match audio::find_mic(&cfg.audio.microphone) {

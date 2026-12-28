@@ -232,7 +232,7 @@ async fn questions_while_somebody_speaks_have_their_limits() {
     let mut r = ready("meanwhile-confirm", 0.99);
     later_on(&mut r, 1500);
     let id = r.flight();
-    r.answers(id, vec![Action::AskConfirm { what: "删除".into() }]);
+    r.answers(id, vec![Action::AskConfirm { what: "删除".into(), at: None }]);
     r.hear("嗯那个就是", 0.99, 0.02);
     later_on(&mut r, 60_000);
     assert!(r.a.confirm.is_some() && looking(&r) == 0);
@@ -438,7 +438,7 @@ async fn irreversible_step_waits_for_a_clear_yes() {
         r.hear("把这条消息发出去", 0.95, 0.0);
         r.silence(800);
         let id = r.flight();
-        r.reply(id, Action::AskConfirm { what: "发送消息".into() });
+        r.reply(id, Action::AskConfirm { what: "发送消息".into(), at: None });
         r.reply(id, Action::Click { x: 5, y: 5 });
         r.a.on_guard(GuardEv::Takeover(Touch::Button));
         r.silence(3000);
@@ -455,7 +455,7 @@ async fn irreversible_step_waits_for_a_clear_yes() {
     r.hear("把这条消息发出去", 0.95, 0.0);
     r.silence(800);
     let id = r.flight();
-    r.reply(id, Action::AskConfirm { what: "发送消息".into() });
+    r.reply(id, Action::AskConfirm { what: "发送消息".into(), at: None });
     r.a.on_guard(GuardEv::Confirm);
     assert!(r.log().contains("the user confirmed") && !r.a.flights.is_empty());
 }
@@ -1094,7 +1094,7 @@ async fn the_question_before_a_risky_step_is_on_the_screen() {
     let mut r = rig("question");
     r.hear("把这条消息发出去", 0.95, 0.9);
     let id = r.flight();
-    r.reply(id, Action::AskConfirm { what: "发送这条消息".into() });
+    r.reply(id, Action::AskConfirm { what: "发送这条消息".into(), at: None });
     std::thread::sleep(Duration::from_millis(60));
     assert!(r.a.ink.watch.seen().marks[0].text.starts_with("需要确认：发送这条消息"));
     r.a.on_guard(GuardEv::Confirm);
@@ -1226,7 +1226,7 @@ async fn the_question_before_a_risky_step_waits_as_long_as_it_takes() {
     let ask = |r: &mut Rig| {
         r.hear("把邮件发给王明", 0.9, 0.9);
         let id = r.flight();
-        r.answers(id, vec![Action::AskConfirm { what: "把邮件发给王明".into() }]);
+        r.answers(id, vec![Action::AskConfirm { what: "把邮件发给王明".into(), at: None }]);
         r.a.confirm.as_mut().unwrap().since -= Duration::from_secs(600);
         r.a.task.touched -= Duration::from_secs(600);
         // talk that has nothing to do with it
@@ -1975,7 +1975,7 @@ async fn a_row_ends_where_a_look_or_the_users_word_is_needed() {
     let mut r = rig("closed");
     r.hear("写好了就发出去", 0.9, 0.9);
     let id = r.flight();
-    r.answers(id, vec![text("你好"), Action::AskConfirm { what: "发送".into() }, click(500, 100)]);
+    r.answers(id, vec![text("你好"), Action::AskConfirm { what: "发送".into(), at: None }, click(500, 100)]);
     r.executor(Kind::Done { changed: true }, true);
     assert_eq!(r.presses(), [text("你好").describe()], "what comes after the question is not done");
     let id = r.flight();

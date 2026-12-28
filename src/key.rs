@@ -76,8 +76,12 @@ impl Key {
 
     /// Strip the key, and anything that looks like one, from text that came back from outside.
     pub fn redact(&self, s: &str) -> String {
-        let s = s.replace(&self.0, "[key]");
-        regex::Regex::new(r"sk-[A-Za-z0-9_\-*.]+").unwrap().replace_all(&s, "[key]").into_owned()
+        Self::redact_text(&s.replace(&self.0, "[key]"))
+    }
+
+    /// 脱敏不依赖具体 key 时的通用规则（本地离线识别没有 key）。
+    pub fn redact_text(s: &str) -> String {
+        regex::Regex::new(r"sk-[A-Za-z0-9_\-*.]+").unwrap().replace_all(s, "[key]").into_owned()
     }
 
     #[cfg(test)]

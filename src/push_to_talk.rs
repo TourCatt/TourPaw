@@ -777,6 +777,32 @@ impl Agent {
             self.log.ev("said_ignored", json!({"why": "acknowledgement", "text": self.log.private(words)}));
             return;
         }
+        // 一句话里连说多条本地可执行命令（如“打开Firefox然后打开抖音顺便打开微信”）：
+        // 拆成有序子句，第一条立即执行，其余进入队列，避免整句交给模型或“顺便”导致漏执行。
+        let local_parts = crate::fastpath::split_local(words);
+        if local_parts.len() > 1 {
+            let fresh = self.task.finished.is_some();
+            self.log.ev("said_split", json!({"parts": local_parts.len(), "text": self.log.private(words)}));
+            if busy || !self.queued_said.is_empty() || fresh {
+                for part in local_parts {
+                    self.queued_said.push_back(QueuedSaid { words: part.clone(), since });
+                    self.log.ev("said_queued", json!({"text": self.log.private(&part), "depth": self.queued_said.len()}));
+                }
+                if busy {
+                    say!("⏳ 已排队 {} 条，当前任务完成后依次执行", self.queued_said.len());
+                } else {
+                    self.pump_queued_said();
+                }
+                return;
+            }
+            let first = local_parts[0].clone();
+            for part in local_parts.into_iter().skip(1) {
+                self.queued_said.push_back(QueuedSaid { words: part.clone(), since });
+                self.log.ev("said_queued", json!({"text": self.log.private(&part), "depth": self.queued_said.len()}));
+            }
+            self.on_said(&first, since);
+            return;
+        }
         let fresh = self.task.finished.is_some();
         if !busy && self.queued_said.is_empty() && !fresh {
             self.on_said(words, since);
@@ -799,7 +825,7 @@ impl Agent {
     /// 去掉排队指令前顺带的连接词/标点，让“然后打开抖音”能像“打开抖音”一样被本地快通道识别。
     fn queued_words(words: &str) -> String {
         let s = words.trim().trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '。' | '.' | '；' | ';' | '！' | '!'));
-        for p in ["然后", "接着", "接下来"] {
+        for p in ["顺便", "然后", "接着", "接下来", "并且"] {
             if let Some(rest) = s.strip_prefix(p) {
                 let r = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '，' | ','));
                 if !r.is_empty() {

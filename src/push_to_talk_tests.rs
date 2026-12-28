@@ -41,11 +41,11 @@ impl Rig {
 #[tokio::test]
 async fn a_typed_line_is_all_for_us_and_complete() {
     let mut r = held("typed", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     assert_eq!(r.whys(), ["speech"]);
     assert!(r.a.flights.values().any(|f| f.quick), "and the quick look at the words");
     let p = r.log();
-    assert!(p.contains("打开记事本\nThat was said completely, ") && !p.contains("Silence since"), "{p}");
+    assert!(p.contains("算一加一\nThat was said completely, ") && !p.contains("Silence since"), "{p}");
     // no more looks because of silence: nothing more is to come
     r.silence(5000);
     assert_eq!(r.whys(), ["speech"]);
@@ -54,7 +54,7 @@ async fn a_typed_line_is_all_for_us_and_complete() {
     r.done(true);
     // the next sentence stands on a line of its own
     r.type_in("再写上你好");
-    assert!(r.log().contains("打开记事本\n再写上你好\n"), "{}", r.log());
+    assert!(r.log().contains("算一加一\n再写上你好\n"), "{}", r.log());
 }
 
 /// The key goes down, the user talks for a while, and lets go: nothing of what is being done waits for that.
@@ -113,7 +113,7 @@ async fn questions_are_asked_while_the_user_talks_and_asked_again_with_the_words
 #[tokio::test]
 async fn a_task_that_ends_while_the_user_talks_does_not_take_the_words_along() {
     let mut r = held("ends", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     let talk = r.press();
     let id = r.flight();
     r.reply(id, Action::Done);
@@ -130,7 +130,7 @@ async fn a_task_that_ends_while_the_user_talks_does_not_take_the_words_along() {
 #[tokio::test]
 async fn the_mouse_and_the_stop_button_work_while_the_user_talks() {
     let mut r = held("takes-over", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
     let (talk, before) = (r.press(), r.a.generation.load(Ordering::Relaxed));
@@ -143,7 +143,7 @@ async fn the_mouse_and_the_stop_button_work_while_the_user_talks() {
 #[tokio::test]
 async fn he_can_turn_around_and_stop_by_voice() {
     let mut r = held("turn", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
     let before = r.a.generation.load(Ordering::Relaxed);
@@ -159,7 +159,7 @@ async fn he_can_turn_around_and_stop_by_voice() {
     r.a.on_tick();
     assert!(r.a.task.heard.is_empty() && r.a.flights.is_empty() && r.a.stopped);
     // the next words count again
-    r.type_in("打开画图");
+    r.type_in("算一加二");
     assert_eq!((r.whys(), r.a.stopped), (vec!["speech"], false));
 }
 
@@ -187,8 +187,8 @@ async fn sentences_keep_their_order() {
     r.written_down(b, Ok("写上你好"));
     assert!(r.a.task.heard.is_empty(), "the first one is still being written down");
     r.type_in("然后保存");
-    r.written_down(a, Ok("打开记事本"));
-    assert_eq!(r.a.task.heard, "打开记事本\n写上你好\n然后保存");
+    r.written_down(a, Ok("算一加一"));
+    assert_eq!(r.a.task.heard, "算一加一\n写上你好\n然后保存");
     r.a.on_tick();
     assert_eq!(r.whys().last(), Some(&"speech"));
 }
@@ -198,7 +198,7 @@ async fn a_risky_step_waits_for_a_yes() {
     let ask = |r: &mut Rig| {
         r.type_in("把这封信发出去");
         let id = r.flight();
-        r.reply(id, Action::AskConfirm { what: "发送邮件".into() });
+        r.reply(id, Action::AskConfirm { what: "发送邮件".into(), at: None });
         assert!(r.a.confirm.is_some());
     };
     let mut r = held("confirm", None);
@@ -226,7 +226,7 @@ async fn a_risky_step_waits_for_a_yes() {
     let mut r = held("before", None);
     r.type_in("把这封信发出去");
     let (id, talk) = (r.flight(), r.press());
-    r.reply(id, Action::AskConfirm { what: "发送邮件".into() });
+    r.reply(id, Action::AskConfirm { what: "发送邮件".into(), at: None });
     assert!(r.a.confirm.is_some());
     r.written_down(talk, Ok("好的"));
     assert!(r.a.confirm.is_none() && r.whys() == ["speech"] && !r.log().contains(CONFIRMED), "{}", r.log());
@@ -242,7 +242,7 @@ async fn a_risky_step_waits_for_a_yes() {
 #[tokio::test]
 async fn after_the_user_took_over_any_sentence_goes_on() {
     let mut r = held("takeover", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
     r.done(true);
@@ -302,7 +302,7 @@ async fn a_slow_screen_is_waited_for_without_anybody_watching() {
 #[tokio::test]
 async fn it_is_told_when_the_user_is_done_and_how_much_it_took() {
     let mut r = held("told", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     let id = r.flight();
     r.reply(id, Action::Done);
     r.end(id);
@@ -431,6 +431,44 @@ async fn voice_stop_and_correction_interrupt_a_running_task() {
     assert!(r.written().contains("\"kind\":\"stop\""), "{}", r.written());
 }
 
+/// 同一句里连说三条本地命令（“…然后…顺便…”）：拆成有序子句，首条立即执行，其余排队并依次全部执行。
+#[tokio::test]
+async fn one_utterance_with_three_local_commands_is_split_and_all_run() {
+    let mut r = held("voice-triple", None);
+    r.a.cfg.model.quick = true;
+    r.a.talk_begins(false, None, Some(Ok("打开Firefox然后打开抖音顺便打开微信".into())));
+    r.a.talks.back_mut().unwrap().auto = true;
+    r.a.pass_on();
+    assert_eq!(r.a.task.heard, "打开Firefox");
+    assert!(r.a.acting.is_some(), "first command starts immediately");
+    assert_eq!(r.a.queued_said.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), vec!["打开抖音", "打开微信"]);
+    assert!(r.written().contains("\"ev\":\"said_split\""), "{}", r.written());
+    for want in ["open_app(\"Firefox\")", "open_app(\"抖音\")", "open_app(\"微信\")"] {
+        let step = r.a.acting.as_ref().expect("next command started").running.expect("job running");
+        r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: false, drifted: false, started: Some(Instant::now()), acted: Instant::now() });
+        assert_eq!(r.presses().last().map(String::as_str), Some(want));
+        r.a.on_tick();
+    }
+    assert!(r.a.queued_said.is_empty());
+}
+
+/// 全双工插嘴：当前动作执行中，自动监听的半句里一出现“停/等一下”就立即打断，不等整句到达。
+#[tokio::test]
+async fn partial_barge_in_interrupts_running_task_immediately() {
+    let mut r = held("barge-partial", None);
+    r.a.cfg.model.quick = true;
+    r.a.talk_begins(false, None, Some(Ok("打开Firefox".into())));
+    r.a.talks.back_mut().unwrap().auto = true;
+    r.a.pass_on();
+    assert!(r.a.acting.is_some());
+    let before = r.a.generation.load(Ordering::Relaxed);
+    r.a.on(Ev::Partial(99, "等一下别动".into(), true));
+    assert!(r.a.acting.is_none(), "barge-in stops the running action at the partial stage");
+    assert!(r.a.task.heard.is_empty());
+    assert!(r.a.generation.load(Ordering::Relaxed) > before);
+    assert!(r.written().contains("\"ev\":\"barge_in\""), "{}", r.written());
+}
+
 /// 开口即反馈：第一块人声（40ms）就让快照 voice_active=true（HUD 立刻变声波/正在听），不用等 4 块开口或整句。
 #[tokio::test]
 async fn voice_active_lights_up_on_the_first_loud_chunk() {
@@ -469,11 +507,11 @@ async fn voice_active_lights_up_on_the_first_loud_chunk() {
 async fn hud_shows_thinking_executing_and_done_with_action_as_soon_as_decided() {
     use crate::gui::Status;
     let mut r = held("hud-steps", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     // 模型请求刚发出：在想
     let snap = r.a.snapshot();
     assert_eq!(snap.status, Status::Thinking);
-    assert_eq!(snap.task, "打开记事本");
+    assert_eq!(snap.task, "算一加一");
     // 动作一确定（begin 已 push STARTED，执行还没完成）：立刻显示 执行中 + 正在做什么
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
@@ -525,7 +563,7 @@ async fn a_compound_command_still_asks_the_model() {
 async fn the_key_records_until_it_is_let_go() {
     let (url, mut got) = service::stand_in(|n, _| match n {
         0 | 1 => (503, "busy".into()),
-        _ => (200, r#"{"request_id":"1","text":"打开记事本。","duration_ms":900}"#.into()),
+        _ => (200, r#"{"request_id":"1","text":"算一加一。","duration_ms":900}"#.into()),
     })
     .await;
     let mut r = held("record", Some(Transcriber::new(service::to(Api::DeepSeek, &url), Key::fake("k")).unwrap()));
@@ -567,13 +605,13 @@ async fn the_key_records_until_it_is_let_go() {
     next(&mut r).await;
     assert_eq!(got.recv().await.unwrap().samples, first);
     assert_eq!(got.recv().await.unwrap().samples, first);
-    assert_eq!((r.a.task.heard.as_str(), r.whys()), ("打开记事本。", vec!["speech"]));
+    assert_eq!((r.a.task.heard.as_str(), r.whys()), ("算一加一。", vec!["speech"]));
     assert!(r.a.unwritten.is_none());
     // nothing was said and nothing is left: that is no sentence
     r.a.on_guard(GuardEv::Talk(true));
     r.a.on_guard(GuardEv::Talk(false));
     next(&mut r).await;
-    assert_eq!(r.a.task.heard, "打开记事本。");
+    assert_eq!(r.a.task.heard, "算一加一。");
     // a session that was closed is opened by the key, and what is being said goes with it when it is closed again
     r.a.on_guard(GuardEv::Talk(true));
     r.a.on_guard(GuardEv::Toggle);
@@ -1111,7 +1149,7 @@ async fn gui_pause_and_mute_reflect_in_the_snapshot() {
 #[tokio::test]
 async fn completed_steps_ledger_is_injected_into_follow_up_prompts() {
     let mut r = held("ledger", None);
-    r.type_in("打开记事本");
+    r.type_in("算一加一");
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
     r.end(id);
@@ -1173,10 +1211,10 @@ async fn auto_talk_gate_drops_chatter_logs_it_and_keeps_real_instructions() {
     assert!(r.whys().is_empty());
     assert!(r.written().contains("\"auto_talk_gate\"") && r.written().contains("\"drop\":true"), "{}", r.written());
     let _ = id;
-    r.a.talk_begins(false, None, Some(Ok("打开记事本".into())));
+    r.a.talk_begins(false, None, Some(Ok("点击发送按钮".into())));
     r.a.talks.back_mut().unwrap().auto = true;
     r.a.pass_on();
-    assert_eq!(r.a.task.heard, "打开记事本");
+    assert_eq!(r.a.task.heard, "点击发送按钮");
     assert_eq!(r.whys(), vec!["speech"]);
     // hold-to-talk (F8) skips the auto gate even if the phrase is not instruction-like
     r.a.talk_begins(false, None, Some(Ok("今天天气真不错".into())));

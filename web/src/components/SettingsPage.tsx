@@ -182,6 +182,11 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{ available: boolean; currentVersion: string; version: string | null; notes: string | null; date: string | null } | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<{ chunk: number; total: number | null } | null>(null);
 
   useEffect(() => {
     if (view) {
@@ -413,6 +418,35 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       setError(String(e));
     } finally {
       setReloading(false);
+    }
+  };
+
+  const checkForUpdate = async () => {
+    setUpdateChecking(true);
+    setUpdateError(null);
+    setUpdateInfo(null);
+    try {
+      setUpdateInfo(await api.checkUpdate());
+    } catch (e) {
+      setUpdateError(String(e));
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const installUpdate = async () => {
+    setUpdating(true);
+    setUpdateError(null);
+    setUpdateProgress(null);
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await api.onUpdateProgress((p) => setUpdateProgress(p));
+      const version = await api.installUpdate();
+      onNotice(`TourPaw v${version} 已下载并通过签名校验，正在替换并重启…`);
+    } catch (e) {
+      setUpdateError(String(e));
+      setUpdating(false);
+      if (unlisten) unlisten();
     }
   };
 
@@ -871,13 +905,45 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
 
       {error && <div className="rounded-xl border border-red-400/40 bg-red-400/10 px-2.5 py-1.5 text-[11.5px] leading-relaxed break-words text-red-700">{error}</div>}
 
+      <section className="panel space-y-2 p-3" data-testid="update-card">
+        <div className="flex items-center justify-between gap-2">
+          <div className="section-label">软件更新（Tauri updater · GitHub Release）</div>
+          <span className="text-[10px] font-mono text-[rgba(28,28,40,0.56)]">v{snap?.version ?? "0.3.0"}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" data-testid="btn-check-update" className="secondary-action h-8 flex-1 text-[11.5px]" disabled={updateChecking || updating} onClick={() => void checkForUpdate()}>
+            {updateChecking ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+            {updateChecking ? "正在检查…" : "检查更新"}
+          </Button>
+          {updateInfo?.available && (
+            <Button data-testid="btn-install-update" className="primary-action h-8 flex-1 text-[11.5px] font-semibold" disabled={updating} onClick={() => void installUpdate()}>
+              {updating ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+              {updating ? "正在下载…" : `更新到 v${updateInfo.version}`}
+            </Button>
+          )}
+        </div>
+        {updateInfo && (
+          <div className="text-[11px] leading-relaxed text-[rgba(28,28,40,0.78)]" data-testid="update-status">
+            {updateInfo.available ? `发现新版本 v${updateInfo.version}（当前 v${updateInfo.currentVersion}），下载时会校验 minisign 签名，安装后自动重启。` : `当前 v${updateInfo.currentVersion} 已是最新版本。`}
+            {updateInfo.notes ? <div className="mt-1 whitespace-pre-wrap text-[10.5px] text-[rgba(28,28,40,0.6)]">{updateInfo.notes}</div> : null}
+          </div>
+        )}
+        {updating && (
+          <div className="text-[10.5px] text-[rgba(28,28,40,0.68)]" data-testid="update-progress">
+            已下载 {updateProgress ? `${(updateProgress.chunk / 1024 / 1024).toFixed(2)} MB${updateProgress.total ? ` / ${(updateProgress.total / 1024 / 1024).toFixed(2)} MB` : ""}` : "…"}
+          </div>
+        )}
+        {updateError && <div className="rounded-xl border border-red-400/40 bg-red-400/10 px-2.5 py-1.5 text-[11px] break-words text-red-700">{updateError}</div>}
+        <div className="text-[10px] leading-relaxed text-[rgba(28,28,40,0.56)]">更新源：GitHub Release 的 latest.json；便携版 exe 退出后替换并重启，旧文件保留为 TourPaw.exe.old。</div>
+      </section>
+
       <div className="flex items-center gap-2">
         <Button variant="outline" data-testid="btn-reload-settings" className="secondary-action h-9 w-full text-[12px]" disabled={saving || reloading} onClick={() => void reload()}>
           {reloading ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}重新读取磁盘设置
         </Button>
       </div>
       <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]" title={view.settingsPath}>API 设置的保存按钮在上方卡片内：写入 settings.toml（保留注释）与 .env（仅 Key），重启 TourPaw 后生效，不影响当前会话。</div>
-      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v0.2.0 · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
+      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v0.3.0 · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
     </div>
   );
 }

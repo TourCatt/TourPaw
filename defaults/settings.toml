@@ -57,6 +57,14 @@ keywords = []                      # names to spell correctly, e.g. ["DaVinci Re
 [transcribe.deepseek]
 usd_per_hour = 0.058               # for cost tracking only
 
+# 本地离线 SenseVoice（可选）：把 provider.<name>.transcribe 设为 "local" 即启用，不需要 API key、不联网。
+# 需要 sherpa-onnx-offline.exe 与 SenseVoiceSmall 模型（含 model.int8.onnx、tokens.txt），默认放在 exe 同目录的 asr/ 下。
+# [transcribe.local]
+# model = "SenseVoiceSmall"
+# binary = "asr/sherpa-onnx-offline.exe"       # 留空：exe 同目录 asr/sherpa-onnx-offline.exe
+# model_dir = "asr/sensevoice"                  # 留空：exe 同目录 asr/sensevoice
+# threads = 2
+
 [mouse]
 size = 20                          # pointer overlay size in px at 100% scaling
 rest_s = 4.0                       # hide the overlay after this many idle seconds

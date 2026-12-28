@@ -422,9 +422,10 @@ fn show_about() {
     unsafe {
         use windows::core::HSTRING;
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
-        let text = HSTRING::from(
-            "TourPaw 0.2.0\n\n非官方 fork，基于 Lenfaa/sayhand（MIT）\nhttps://github.com/Lenfaa/sayhand\n项目主页：https://github.com/TourCatt/TourPaw\n\n图标与桌面界面为 TourPaw 本地分支改动。",
-        );
+        let text = HSTRING::from(format!(
+            "TourPaw {}\n\n非官方 fork，基于 Lenfaa/sayhand（MIT）\nhttps://github.com/Lenfaa/sayhand\n项目主页：https://github.com/TourCatt/TourPaw\n\n图标与桌面界面为 TourPaw 本地分支改动。",
+            env!("CARGO_PKG_VERSION")
+        ));
         let caption = HSTRING::from("关于 TourPaw");
         MessageBoxW(None, &text, &caption, MB_OK | MB_ICONINFORMATION);
     }
@@ -2121,6 +2122,83 @@ fn try_start_local_proxy() -> Option<Child> {
     None
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    notes: Option<String>,
+    date: Option<String>,
+}
+
+/// 自动更新：检查 GitHub Release 上的 latest.json（Tauri updater 格式，带 minisign 签名）。
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let current = app.package_info().version.to_string();
+    let updater = app.updater().map_err(|e| format!("更新器初始化失败：{e}"))?;
+    match updater.check().await.map_err(|e| format!("检查更新失败：{e}"))? {
+        Some(update) => Ok(UpdateInfo {
+            available: true,
+            current_version: current,
+            version: Some(update.version.clone()),
+            notes: update.body.clone(),
+            date: update.date.map(|d| d.to_string()),
+        }),
+        None => Ok(UpdateInfo { available: false, current_version: current, version: None, notes: None, date: None }),
+    }
+}
+
+/// 下载并应用更新：Tauri updater 下载并校验 minisign 签名；便携版单 exe 采用“退出后替换再重启”。
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<String, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| format!("更新器初始化失败：{e}"))?;
+    let Some(update) = updater.check().await.map_err(|e| format!("检查更新失败：{e}"))? else {
+        return Err("当前已是最新版本".into());
+    };
+    let version = update.version.clone();
+    let emit_app = app.clone();
+    let bytes = update
+        .download(
+            move |chunk, total| {
+                let _ = emit_app.emit("update-progress", serde_json::json!({"chunk": chunk, "total": total}));
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("下载更新失败（签名校验不通过也会在此报错）：{e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("找不到当前 exe：{e}"))?;
+    let tmp = exe.with_extension("exe.new");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("写入更新文件失败：{e}"))?;
+    let old = exe.with_extension("exe.old");
+    let pid = std::process::id();
+    let script = format!(
+        "$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id {pid} -Timeout 40; Move-Item -LiteralPath '{}' -Destination '{}' -Force; Move-Item -LiteralPath '{}' -Destination '{}' -Force; Start-Process -FilePath '{}'",
+        exe.display(),
+        old.display(),
+        tmp.display(),
+        exe.display(),
+        exe.display()
+    );
+    use std::os::windows::process::CommandExt;
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .map_err(|e| format!("启动更新替换进程失败：{e}"))?;
+    let quit_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        quit_app.exit(0);
+    });
+    Ok(version)
+}
+
 pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::prompts::Home) -> Result<()> {
     let ui_selftest = std::env::var("SAYHAND_TAURI_SELFTEST").is_ok_and(|v| v.starts_with("ui-"));
     let settings_path = home.settings();
@@ -2168,7 +2246,8 @@ pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::promp
     let hud_runtime_setup = hud_runtime.clone();
 
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![snapshot, send_action, runtime_info, get_settings, get_provider_settings, list_mics, save_settings, test_provider_connection, apply_preset, save_hud_settings, preview_hud_settings, revert_hud_settings, reset_hud_position, hud_action, hud_layout, hud_bar_width, hud_bubble, hud_context_menu, hud_icon_data, save_hud_icon, open_folder, window_action, hud_backdrop])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![snapshot, send_action, runtime_info, get_settings, get_provider_settings, list_mics, save_settings, test_provider_connection, apply_preset, save_hud_settings, preview_hud_settings, revert_hud_settings, reset_hud_position, hud_action, hud_layout, hud_bar_width, hud_bubble, hud_context_menu, hud_icon_data, save_hud_icon, open_folder, window_action, hud_backdrop, check_update, install_update])
         .setup(move |app| {
             let win = app.get_webview_window("main").ok_or_else(|| anyhow!("找不到主窗口"))?;
             let hwnd = window_hwnd(&win).unwrap_or(0);

@@ -130,7 +130,22 @@ impl ShotCache {
         }
         guard.push(Shot { hash, w: f.w, h: f.h, quality, size, url });
     }
-}
+    /// 步间预取：当前动作执行/画面等待时，后台提前把最新帧编码成 JPEG data URL 放进缓存。
+    /// 下一步 ask() 命中同一帧时直接取缓存，不再在请求前同步编码。
+    pub fn prefetch(&self, f: Arc<Frame>, quality: u8, size: (u32, u32)) {
+        let hash = shot_hash(&f.bgra);
+        if self.get(hash, &f, quality, size).is_some() {
+            return;
+        }
+        let cache = self.clone();
+        let _ = std::thread::Builder::new().name("shot-prefetch".into()).spawn(move || {
+            if let Ok(jpeg) = f.jpeg_in(quality, size) {
+                let u = url(&jpeg);
+                cache.put(hash, &f, quality, size, u);
+            }
+        });
+    }
+    }
 
 /// FNV-1a over 8-byte chunks of the BGRA buffer: much cheaper than a JPEG encode, and catches every real screen change.
 fn shot_hash(px: &[u8]) -> u64 {
@@ -396,6 +411,16 @@ impl Vision {
             _ if small => f.size_in(self.provider.small_height),
             Api::OpenAi => f.size_in(FULL),
             Api::DeepSeek => crops::kept(f.w, f.h, 1.0),
+        }
+    }
+
+    /// 步间预取：把当前帧按请求会用到的两种尺寸提前编码进缓存（后台线程，不阻塞主循环）。
+    pub fn prefetch(&self, f: &Arc<Frame>) {
+        let full = self.size(f, false);
+        self.shots.prefetch(f.clone(), self.quality, full);
+        let small = self.size(f, true);
+        if small != full {
+            self.shots.prefetch(f.clone(), self.quality, small);
         }
     }
 

@@ -13,7 +13,10 @@ TourPaw is a voice- and keyboard-controlled Windows desktop agent. Speak or type
 ## Features
 
 - **Models**: OpenAI (API key or ChatGPT plan), DeepSeek, Alibaba Cloud Bailian, or any Responses-compatible provider via `[provider.<name>]`. Settings includes a harness-style graphical API panel (provider picker, password-masked API key, model, base URL, three-step effort, Test connection and Save), so editing `settings.toml` by hand is optional. The fork is tested with Alibaba Cloud Bailian (`deepseek-v4.1-flash-1214`).
-- **Speech / input**: hold `F8` to transcribe and submit, optional `auto_talk` VAD, Live (`gpt-live-1.2`) if configured, or type in the terminal / GUI. During task execution `auto_talk` keeps listening: new instructions are queued and run automatically after the current task finishes; saying “停” or a correction phrase interrupts the running task.
+- **Speech / input**: hold `F8` to transcribe and submit, optional `auto_talk` VAD, Live (`gpt-live-1.2`) if configured, or type in the terminal / GUI. During task execution `auto_talk` keeps listening: new instructions are queued, shown in a bubble, and run automatically after the current task; a stop/correction signal in a partial utterance interrupts the running task immediately (full-duplex barge-in). Optional local SenseVoice offline Chinese recognition (see Model configuration).
+- **Local fast lane**: open app, scroll and fixed hotkeys run locally in milliseconds for every provider without asking the model; “open Firefox then open Douyin by the way open WeChat” is split into an ordered queue and every clause runs.
+- **Inter-step prefetch and click preview**: while an action runs or the screen settles, the latest frame is encoded to JPEG in the background for the next request; dangerous clicks ring the target position in red before confirmation.
+- **Auto-update**: the Settings “Software update” card checks GitHub Release, verifies the download with Tauri updater + minisign signature, then replaces the portable exe and restarts.
 - **Desktop GUI**: Tauri v2 + React + TypeScript + Tailwind. Status panel, settings editor, tray menu with **About TourPaw**, window minimizes to tray.
 - **HUD**: top status bar or a small floating icon with an elastic status bubble. Draggable, remembers position, click-through in icon mode, single merged status surface, excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
 - **Appearance**: light solid theme by default. Optional Windows Acrylic glass (system GPU blur) for HUD / main panel with a glass switch and strength slider in Settings; turning glass off returns to solid. Dragging temporarily degrades glass to avoid frame drops.
@@ -112,6 +115,30 @@ live = ""
 
 For speech, set `[provider.*] live = ""` for push-to-talk, choose `[transcribe.openai]` or `[transcribe.deepseek]`, and point `url` at a compatible transcription endpoint if needed. The local `bailian_proxy.py` / `launch_sayhand.py` files used on the developer's machine are **not** included in this repository; configure your own compatible endpoint or OpenAI/DeepSeek transcription.
 
+### Local SenseVoice offline Chinese recognition (optional)
+
+Switch transcription to the local engine in `settings.toml` (nothing is changed automatically if you do not):
+
+```toml
+[transcribe]
+type = "local"
+
+[transcribe.local]
+binary = "asr/sherpa-onnx-offline.exe"   # relative to the exe directory, or an absolute path
+model_dir = "asr/sensevoice"             # contains model.int8.onnx / tokens.txt
+threads = 2
+```
+
+Place the `bin` contents of the official [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) Windows prebuilt package and the [SenseVoice int8 model](https://github.com/FunAudioLLM/SenseVoice) under `asr/` beside the exe (on the developer's machine: `D:\sayhand\asr\`). The recognizer subprocess is hidden (`CREATE_NO_WINDOW`), has a 30 s timeout, needs no API key, and audio never leaves the PC.
+
+### Auto-update (Tauri updater)
+
+The **Software update** card at the bottom of Settings provides **Check for updates / Update to vX.Y.Z**:
+
+- Endpoint: `https://github.com/TourCatt/TourPaw/releases/latest/download/latest.json` (Tauri updater format with version, download URL and minisign signature).
+- `tauri-plugin-updater` verifies the minisign signature after download. For the portable single-exe release, after the app exits a hidden PowerShell script swaps in the new `TourPaw.exe` and restarts it (the old binary is kept as `TourPaw.exe.old`).
+- **Signing key custody**: the private key stays only on the maintainer's machine at `%USERPROFILE%\.tauri\tourpaw.key` (password-protected) — never committed, never embedded in the exe, never shared. The public key is stored in `tauri.conf.json` (`plugins.updater.pubkey`). If the private key or its password is lost, installed clients can no longer verify future updates; you would have to ship a new public key manually. To publish a release, run `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=... npx @tauri-apps/cli signer sign TourPaw.exe`, then write the resulting `.sig` into the Release `latest.json`.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -144,7 +171,9 @@ Older screens stay in memory only. Logs are local and record length instead of s
 
 ## Known limits
 
-- Windows x64 only; the executable is unsigned and there is no installer/auto-update.
+- Windows x64 only; the exe is unsigned (no Windows code-signing certificate) and there is no installer; auto-update uses GitHub Release + minisign signature and replaces the portable exe after exit — it fails (keeping the old file) if the install directory is not writable or the file is locked.
+- The local SenseVoice model is about 280 MB and is not bundled; download it into `asr/`. Without it, `transcribe = "local"` reports the missing path clearly.
+- Auto-update targets the portable single-exe release only; no MSI/NSIS rollback.
 - UI and default prompts are Chinese-first; the model replies in the language you speak.
 - A language model can misread screens; the fork's step/time caps and repeated-action fuse stop runaway loops but cannot guarantee correctness.
 - Only one display is visible to the model at a time; screenshots are capped at 1920x1080 pixels.
@@ -162,6 +191,7 @@ Older screens stay in memory only. Logs are local and record length instead of s
 - **Graphical API configuration**: Settings integrates provider (Bailian / DeepSeek / OpenAI / Custom), password-masked API key, model, base URL, three effort tiers, Test connection and Save; keys go only to `.env` or environment variables, never `settings.toml`, UI plaintext, or logs.
 - **Appearance**: light solid default; optional light Acrylic glass via `window-vibrancy` + Windows SWCA with glass toggle, strength slider, drag fallback, rounded region clipping, glass-off solid fallback.
 - **Branding and packaging**: renamed to TourPaw (exe, window titles, tray tooltip, window metadata, About dialog), hand-drawn vector icon (minimal one-line hand + sound wave, black background with white stroke) rasterized to multi-size PNG/ICO and embedded, release checksum file, third-party license bundle.
+- **Core fluency (v0.3.0)**: (1) the floating icon stays draggable while its bubble is open (dragging collapses the bubble); (2) auto-listening stays on during task execution — follow-up instructions queue, show a bubble, and run automatically after the current task, including split "then/by the way" local clauses; "stop/correction" interrupts immediately; (3) graphical API configuration remains available; (4) full-duplex barge-in — a stop/correction signal in a partial utterance interrupts the running action before the final transcript and before the ambient gate; (5) local fast lane — open app, scroll and fixed hotkeys execute locally in milliseconds for every provider without asking the model; (6) local SenseVoice offline Chinese recognition; (7) dangerous-click preview — `ask_confirm(x, y)` rings the target in red before confirmation; (8) inter-step prefetch — the next JPEG is encoded in the background while an action runs or the screen settles; (9) Tauri updater wired to GitHub Release with minisign signature verification; (10) REA analysis attempted and Freefall/OpenSky timing cross-checked in source (REA capability limits recorded honestly; ideas only, no code copied).
 
 ## Third-party credits and licenses
 
@@ -178,6 +208,10 @@ Design ideas referenced during development (Rust/TypeScript implementations rewr
 | [Johnixr/peeky](https://github.com/Johnixr/peeky) | MIT | Click-through floating HUD idea |
 | [HuseynDeveloper/Mintu](https://github.com/HuseynDeveloper/Mintu) | MIT | Floating HUD form switching / spring transition idea |
 | [tauri-apps/window-vibrancy](https://github.com/tauri-apps/window-vibrancy) | MIT OR Apache-2.0 | Official Windows Acrylic/Mica API (used as crate `window-vibrancy`) |
+| [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) | MIT | Full-duplex barge-in: a stop/correction in a partial utterance interrupts the running action |
+| [saadkamal/opensky](https://github.com/saadkamal/opensky) | MIT | Local command shortcut and effect risk tiers (extended to all-provider fast lane + clause splitting) |
+| 灵驭 (local SenseVoice approach) | Idea reference only; no source used | Local SenseVoice Chinese offline recognition (official sherpa-onnx Apache-2.0 + SenseVoice MIT packages) |
+| [tauri-apps/tauri-plugin-updater](https://github.com/tauri-apps/plugins-workspace) | MIT OR Apache-2.0 | Tauri updater protocol + minisign signature verification (used as crate `tauri-plugin-updater`) |
 
 Rust dependency license texts are collected in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) by `python tools/third_party.py THIRD-PARTY-LICENSES.txt`. Frontend npm dependencies (React, Radix UI, lucide-react, Tailwind CSS, Vite, etc.) remain under their respective licenses; see `web/package-lock.json` and each package's license file.
 
