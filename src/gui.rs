@@ -115,6 +115,10 @@ pub struct Snapshot {
     pub mic: String,
     /// 会话中麦克风预热成功、正在采集
     pub mic_on: bool,
+    /// 气泡实时转写：语音识别中的实时文字（最新 partial/final，空串表示暂无）
+    pub heard_text: String,
+    /// 气泡提示：没听清 / 门控拦截原因（过几秒自动消失）
+    pub heard_notice: Option<String>,
     pub error: Option<String>,
     pub fatal: Option<String>,
     pub version: String,
@@ -158,6 +162,8 @@ impl Shared {
             busy: false,
             mic: cfg.audio.microphone.clone(),
             mic_on: false,
+            heard_text: String::new(),
+            heard_notice: None,
             error: None,
             fatal: None,
             version: env!("CARGO_PKG_VERSION").into(),

@@ -955,7 +955,7 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
       <section className="panel space-y-2 p-3" data-testid="update-card">
         <div className="flex items-center justify-between gap-2">
           <div className="section-label">软件更新（Tauri updater · GitHub Release）</div>
-          <span className="text-[10px] font-mono text-[rgba(28,28,40,0.56)]">v{snap?.version ?? "0.3.2"}</span>
+          <span className="text-[10px] font-mono text-[rgba(28,28,40,0.56)]">v{snap?.version ?? "0.3.3"}</span>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" data-testid="btn-check-update" className="secondary-action h-8 flex-1 text-[11.5px]" disabled={updateChecking || updating} onClick={() => void checkForUpdate()}>
@@ -990,7 +990,7 @@ export function SettingsPage({ view, snap, mics, onReload, onSaved, onNotice }: 
         </Button>
       </div>
       <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]" title={view.settingsPath}>API 设置的保存按钮在上方卡片内：写入 settings.toml（保留注释）与 .env（仅 Key），重启 TourPaw 后生效，不影响当前会话。</div>
-      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v{snap?.version ?? "0.3.2"} · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
+      <div className="text-[10.5px] leading-relaxed text-[rgba(28,28,40,0.56)]">TourPaw v{snap?.version ?? "0.3.3"} · 非官方 fork，基于 Lenfaa/sayhand（MIT）</div>
     </div>
   );
 }

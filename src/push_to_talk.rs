@@ -491,6 +491,11 @@ impl Agent {
 
     fn write_down(&mut self, transcriber: Arc<Transcriber>, held: Option<oneshot::Sender<()>>, sound: impl Future<Output = Option<Result<Vec<i16>, String>>> + Send + 'static, auto: bool, retry_first: bool) -> u64 {
         let (id, since) = (self.talk_begins(false, held, None), Instant::now());
+        // 新一句开口：清掉上一条的实时转写/提示，只显示当前这句。
+        self.heard_talk = id;
+        self.heard_text.clear();
+        self.heard_notice = None;
+        self.heard_at = None;
         if let Some(t) = self.talks.back_mut() {
             t.auto = auto;
             // 自动听是在麦克风已经开着、音频块正在进来时触发的：这一条立刻算“正在录”
@@ -653,15 +658,38 @@ impl Agent {
     /// 自动听的那条里没有声音：不必说“未检测到语音”，当没说过。
     pub(super) fn on_dropped(&mut self, id: u64) {
         self.talks.retain(|t| t.id != id);
+        if id == self.heard_talk {
+            self.heard_text.clear();
+            self.heard_notice = None;
+            self.heard_at = None;
+        }
         self.pass_on();
     }
 
     pub(super) fn on_written(&mut self, id: u64, words: Result<String, String>, left: Unwritten) {
         // stopped in the meantime
         let Some(t) = self.talks.iter_mut().find(|t| t.id == id) else { return };
+        let auto = t.auto;
+        let spoken = words.as_ref().ok().map(|w| w.trim().to_string());
+        let failure = words.as_ref().err().cloned();
         (t.held, t.words) = (None, Some(words));
         if left.is_some() {
             self.unwritten = left;
+        }
+        // 气泡实时转写：整句到达后显示最终识别结果；空/失败显示“没听清”。
+        if id >= self.heard_talk {
+            self.heard_talk = id;
+            self.heard_at = Some(Instant::now());
+            match spoken.filter(|w| !w.is_empty()) {
+                Some(text) => {
+                    self.heard_text = clip(&text, 80);
+                    self.heard_notice = None;
+                }
+                None => {
+                    self.heard_notice = Some("没听清".into());
+                    self.log.ev("heard_unclear", json!({"id": id, "auto": auto, "why": self.log.private(failure.as_deref().unwrap_or("empty"))}));
+                }
+            }
         }
         self.pass_on();
     }
@@ -691,13 +719,26 @@ impl Agent {
                         let gate = crate::gate::Gate::from_audio(&self.cfg.audio);
                         match gate.check(&words) {
                             crate::gate::Decision::Drop(why) => {
+                                let notice = gate.notice(why);
+                                if t.id >= self.heard_talk {
+                                    self.heard_talk = t.id;
+                                    self.heard_at = Some(Instant::now());
+                                    self.heard_text = clip(words.trim(), 80);
+                                    self.heard_notice = Some(notice.clone());
+                                }
                                 self.log.ev("auto_talk_gate", json!({
-                                    "drop": true, "why": why, "gate": format!("{:?}", gate.mode).to_lowercase(),
+                                    "drop": true, "why": why, "notice": notice, "gate": format!("{:?}", gate.mode).to_lowercase(),
                                     "wake_word": gate.wake_word, "text": self.log.private(&words)
                                 }));
                                 continue;
                             }
                             crate::gate::Decision::Pass(clean) => {
+                                if t.id >= self.heard_talk {
+                                    self.heard_talk = t.id;
+                                    self.heard_at = Some(Instant::now());
+                                    self.heard_text = clip(clean.trim(), 80);
+                                    self.heard_notice = None;
+                                }
                                 self.log.ev("auto_talk_gate", json!({
                                     "drop": false, "gate": format!("{:?}", gate.mode).to_lowercase(),
                                     "wake_word": gate.wake_word, "text": self.log.private(&clean)
@@ -1137,6 +1178,9 @@ impl Agent {
             .take(5)
             .map(|q| clip(&Self::queued_words(&q.words), 24))
             .collect();
+        let heard_fresh = self.heard_at.is_some_and(|t| t.elapsed() < HEARD_TTL);
+        let heard_text = if heard_fresh { self.heard_text.clone() } else { String::new() };
+        let heard_notice = if heard_fresh { self.heard_notice.clone() } else { None };
         crate::gui::Snapshot {
             alive: true,
             session_open: open,
@@ -1160,6 +1204,8 @@ impl Agent {
             busy,
             mic: self.mic.clone(),
             mic_on,
+            heard_text,
+            heard_notice,
             error: err,
             fatal: None,
             version: env!("CARGO_PKG_VERSION").into(),
@@ -1236,7 +1282,12 @@ impl Agent {
             self.open_session();
         }
         if self.session.is_some() {
-            self.on_auto_said(words, Instant::now());
+            let now = Instant::now();
+            if self.opts.sim.is_none() && self.picture().is_none() && self.pending_text.is_none() {
+                self.pending_text = Some((words.to_string(), now));
+                return;
+            }
+            self.on_auto_said(words, now);
         }
     }
 

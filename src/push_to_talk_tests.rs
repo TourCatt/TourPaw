@@ -1279,6 +1279,73 @@ async fn auto_talk_gate_drops_chatter_logs_it_and_keeps_real_instructions() {
     assert!(r.a.task.heard.contains("今天天气真不错"));
 }
 
+/// 气泡实时转写：半句文字实时进快照；整句失败显示“没听清”；门控拦截显示中文原因；放行后清掉提示。
+#[tokio::test]
+async fn live_transcript_shows_partial_unclear_and_gate_reason() {
+    let mut r = held("live-transcript", None);
+    r.a.cfg.audio.auto_talk_gate = crate::config::AutoTalkGate::Intent;
+    r.a.cfg.model.quick = true;
+    r.a.cfg.provider.api = Api::DeepSeek;
+
+    // 1) 半句流式转写：还没到整句/门控阶段，HUD 就能看到识别文字
+    let id = r.a.talk_begins(false, None, None);
+    r.a.talks.back_mut().unwrap().auto = true;
+    r.a.on(Ev::Partial(id, "打开豆".into(), true));
+    let s = r.a.snapshot();
+    assert_eq!(s.heard_text, "打开豆");
+    assert_eq!(s.heard_notice, None);
+
+    // 2) 整句转写为空/失败：显示“没听清”，并记日志便于排查
+    r.a.on(Ev::Written(id, Err("未识别出文字".into()), None));
+    let s = r.a.snapshot();
+    assert_eq!(s.heard_notice.as_deref(), Some("没听清"));
+    assert!(r.written().contains("\"ev\":\"heard_unclear\""), "{}", r.written());
+
+    // 3) 环境音/闲聊被意图门控拦截：气泡同时保留识别原文和拦截原因
+    r.a.talk_begins(false, None, Some(Ok("这个视频讲的是怎么做红烧肉".into())));
+    r.a.talks.back_mut().unwrap().auto = true;
+    r.a.pass_on();
+    let s = r.a.snapshot();
+    assert_eq!(s.heard_text, "这个视频讲的是怎么做红烧肉");
+    assert_eq!(s.heard_notice.as_deref(), Some("门控拦截：未识别为指令"));
+    assert!(r.written().contains("\"notice\":\"门控拦截：未识别为指令\""), "{}", r.written());
+
+    // 4) 放行“打开豆包”：提示清掉，文字保留，并直接走本地快车道（不创建模型请求）
+    r.a.talk_begins(false, None, Some(Ok("打开豆包".into())));
+    r.a.talks.back_mut().unwrap().auto = true;
+    r.a.pass_on();
+    let s = r.a.snapshot();
+    assert_eq!(s.heard_text, "打开豆包");
+    assert_eq!(s.heard_notice, None);
+    assert_eq!(r.a.task.heard, "打开豆包");
+    assert!(r.a.acting.is_some(), "打开豆包 should start locally right away");
+    assert!(r.a.flights.is_empty(), "local fast lane must not ask the model");
+    let w = r.written();
+    assert!(w.contains("\"ev\":\"fastpath\"") && w.contains("豆包"), "{w}");
+    let step = r.a.acting.as_ref().unwrap().running.unwrap();
+    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: false, drifted: false, started: Some(Instant::now() - Duration::from_millis(40)), acted: Instant::now() });
+    assert_eq!(r.presses(), ["open_app(\"豆包\")"]);
+}
+
+/// 自动监听整句“打开豆包”：意图门控放行，直接走本地快车道开豆包（不再被当作闲聊丢掉）。
+#[tokio::test]
+async fn auto_talk_open_doubao_passes_gate_and_takes_local_fast_lane() {
+    let mut r = held("auto-doubao", None);
+    r.a.cfg.audio.auto_talk_gate = crate::config::AutoTalkGate::Intent;
+    r.a.cfg.model.quick = true;
+    r.a.cfg.provider.api = Api::DeepSeek;
+    r.a.talk_begins(false, None, Some(Ok("打开豆包".into())));
+    r.a.talks.back_mut().unwrap().auto = true;
+    r.a.pass_on();
+    assert_eq!(r.a.task.heard, "打开豆包");
+    assert!(r.a.flights.is_empty());
+    let step = r.a.acting.as_ref().expect("doubao open started").running.expect("job running");
+    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: false, drifted: false, started: Some(Instant::now() - Duration::from_millis(30)), acted: Instant::now() });
+    assert_eq!(r.presses(), ["open_app(\"豆包\")"]);
+    let w = r.written();
+    assert!(w.contains("\"drop\":false") || w.contains("\"ev\":\"fastpath\""), "{w}");
+}
+
 /// 动作后截图验证没变化：自动用新截图+重新定位说明重试一次；第二次还没变化就停下汇报，不再问模型。
 #[tokio::test]
 async fn action_without_visible_change_retries_once_then_stops_and_reports() {

@@ -55,6 +55,7 @@ pub(crate) fn known_app(raw: &str) -> Option<&'static str> {
         "哔哩哔哩" | "bilibili" | "哔哩" => "哔哩哔哩",
         "firefox" | "火狐" | "火狐浏览器" | "firefox.exe" => "Firefox",
         "抖音" | "douyin" => "抖音",
+        "豆包" | "doubao" | "doubao.exe" | "豆包桌面版" => "豆包",
         _ => return None,
     })
 }
@@ -127,6 +128,8 @@ mod tests {
             ("打开 Firefox", "Firefox"),
             ("打开火狐浏览器", "Firefox"),
             ("打开抖音", "抖音"),
+            ("打开豆包", "豆包"),
+            ("帮我启动豆包然后输入你好", "豆包"),
         ] {
             assert_eq!(app(text).as_deref(), Some(want), "{text}");
         }

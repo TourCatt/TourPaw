@@ -336,7 +336,7 @@ export function Hud() {
   }, [clearBubbleTimers, revealBubble]);
 
   const sig = snap
-    ? `${snap.status}|${snap.task}|${snap.lastAction}|${(snap.queued ?? []).join(",")}|${snap.muted}|${snap.sessionOpen}|${snap.levelDb > -58}|${snap.hook?.lastKeyMs ?? 0}`
+    ? `${snap.status}|${snap.task}|${snap.lastAction}|${(snap.queued ?? []).join(",")}|${snap.muted}|${snap.sessionOpen}|${snap.levelDb > -58}|${snap.hook?.lastKeyMs ?? 0}|${snap.heardText ?? ""}|${snap.heardNotice ?? ""}`
     : "";
   useEffect(() => {
     if (!snap || prefs.mode !== "icon" || !prefsLoadedRef.current) {
@@ -424,6 +424,9 @@ export function Hud() {
   const listening = hudListening(snap);
   const volPct = snap.micOn ? Math.min(100, Math.max(0, ((snap.levelDb + 60) / 60) * 100)) : 0;
   const tone = hudTone(snap, listening);
+  const heardText = (snap.heardText ?? "").trim();
+  const heardNotice = (snap.heardNotice ?? "").trim();
+  const hasHeard = heardText.length > 0 || heardNotice.length > 0;
   const glassStrength = Math.min(1, Math.max(0, prefs.glassStrength / 100));
   const surfaceGlass = prefs.glass && !dragging;
   // 与主面板同一套公式：强度 65 且透明度 100% 时正好是规格的 rgba(255,255,255,0.42)。
@@ -629,7 +632,28 @@ export function Hud() {
                 {snap.task || "—"}
               </div>
             )}
-            {prefs.showAction && (
+            {hasHeard ? (
+              <div data-testid="hud-bubble-heard" className="flex min-w-0 flex-col gap-0.5">
+                {heardText && (
+                  <div
+                    data-testid="hud-bubble-heard-text"
+                    title={heardText}
+                    className="line-clamp-1 break-words text-[11px] leading-tight font-medium text-[#0a7d4f]"
+                  >
+                    识别：{heardText}
+                  </div>
+                )}
+                {heardNotice && (
+                  <div
+                    data-testid="hud-bubble-heard-notice"
+                    title={heardNotice}
+                    className="line-clamp-1 break-words text-[10px] leading-tight font-medium text-[#b45309]"
+                  >
+                    {heardNotice}
+                  </div>
+                )}
+              </div>
+            ) : prefs.showAction ? (
               <div data-testid="hud-bubble-action" className="line-clamp-1 break-words text-[10.5px] leading-tight text-[rgba(28,28,40,0.68)]">
                 {(() => {
                   const key = snap.hook?.lastKey;
@@ -645,7 +669,7 @@ export function Hud() {
                   return snap.lastAction || "—";
                 })()}
               </div>
-            )}
+            ) : null}
             {(snap.queued ?? []).length > 0 && (
               <div data-testid="hud-bubble-queue" className="truncate text-[10px] leading-tight font-medium text-[#2563eb]">
                 排队 {snap.queued.length} 条：{snap.queued.join(" → ")}

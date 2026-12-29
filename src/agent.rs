@@ -38,6 +38,8 @@ use push_to_talk::{Talk, Unwritten};
 const SILENCE_LOOKS: usize = 2;
 const SECOND_LOOK: Duration = Duration::from_millis(800);
 const PHRASE_SETTLED: Duration = Duration::from_millis(450);
+/// 气泡实时转写/没听清/门控拦截提示的保留时长；新的语音会刷新。
+const HEARD_TTL: Duration = Duration::from_secs(8);
 const DONE_CLEAR: Duration = Duration::from_secs(3);
 const CHATTER_CLEAR: Duration = Duration::from_secs(8);
 /// A few characters said right after a question before a risky step belong to the answer; later they are something new.
@@ -839,6 +841,8 @@ pub struct Agent {
     first_talk: bool,
     /// What the user has typed so far.
     typing: String,
+    /// 新会话刚打开时第一帧截图还没到：暂存这条文字指令，等首帧到达（或 0.5 秒兜底）再走正常流程，保证“打开豆包”等本地快车道不因缺首帧被跳过。
+    pending_text: Option<(String, Instant)>,
     /// A question that waits for the first picture.
     put_off: Option<&'static str>,
     /// Pictures from before this moment are too old to go by.
@@ -919,6 +923,11 @@ pub struct Agent {
     quit: bool,
     /// 最近一次出错（给 GUI 状态显示用，过几秒自动不再显示）。
     last_error: Option<(Instant, String)>,
+    /// 气泡实时转写：最新一条语音（talk id）、已识别文本、没听清/门控拦截提示及时间。
+    heard_talk: u64,
+    heard_text: String,
+    heard_notice: Option<String>,
+    heard_at: Option<Instant>,
     /// Tasks that are over or were put off.
     past: VecDeque<Past>,
     /// What Live said to itself last.
@@ -972,6 +981,10 @@ impl Agent {
             hook,
             quit: false,
             last_error: None,
+            heard_talk: 0,
+            heard_text: String::new(),
+            heard_notice: None,
+            heard_at: None,
             view,
             display: 0,
             switching: None,
@@ -1008,6 +1021,7 @@ impl Agent {
             first_talk: true,
             warm_at: Instant::now(),
             typing: String::new(),
+            pending_text: None,
             put_off: None,
             fresh: None,
             flights: BTreeMap::new(),
@@ -2107,6 +2121,15 @@ impl Agent {
             if self.auto_muted.load(Ordering::Relaxed) {
                 return;
             }
+        }
+        // 实时转写：任何一段半句都立刻反映到 HUD 气泡（门控拦截前就显示，方便确认到底听成了什么）。
+        if id >= self.heard_talk {
+            self.heard_talk = id;
+            self.heard_text = clip(text, 80);
+            self.heard_notice = None;
+            self.heard_at = Some(Instant::now());
+        }
+        if auto {
             if (self.acting.is_some() || !self.flights.is_empty() || self.task_busy()) && phrases::barge_in(text) {
                 self.log.ev("barge_in", json!({"stage": "partial", "talk": id, "text": self.log.private(text)}));
                 self.queued_said.clear();
@@ -3909,6 +3932,20 @@ impl Agent {
 
     fn on_tick(&mut self) {
         let now = Instant::now();
+        // 文字指令打开新会话时第一帧截图可能还在路上：首帧一到（或 0.5 秒兜底）再交给正常流程，避免跳过本地快车道。
+        if let Some((text, at)) = self.pending_text.clone() {
+            if self.picture().is_some() || now.saturating_duration_since(at) >= Duration::from_millis(500) {
+                self.pending_text = None;
+                self.on_auto_said(&text, Instant::now());
+            }
+        }
+        // 气泡实时转写/没听清/门控原因过期后清掉并推一版快照，让气泡自动收起这条提示。
+        if self.heard_at.is_some_and(|t| now.duration_since(t) >= HEARD_TTL) && (self.heard_at.is_some() || self.heard_notice.is_some() || !self.heard_text.is_empty()) {
+            self.heard_at = None;
+            self.heard_text.clear();
+            self.heard_notice = None;
+            self.publish();
+        }
         // 基准仿真没有真人按确认键：--auto-confirm 时等 150ms 后替用户确认一次。
         if self.opts.auto_confirm
             && self.confirm.as_ref().is_some_and(|c| c.since.elapsed() >= Duration::from_millis(150))

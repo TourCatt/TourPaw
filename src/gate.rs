@@ -43,7 +43,7 @@ const VERBS: &[&str] = &[
 /// Program and place names people refer to when asking for something.
 const APPS: &[&str] = &[
     "记事本", "计算器", "浏览器", "chrome", "edge", "firefox", "设置", "微信", "qq", "日历", "邮件", "文件夹",
-    "资源管理器", "终端", "任务管理器", "steam", "word", "excel", "ppt", "wps", "网易云", "抖音", "bilibili", "哔哩哔哩",
+    "资源管理器", "终端", "任务管理器", "steam", "word", "excel", "ppt", "wps", "网易云", "抖音", "豆包", "doubao", "bilibili", "哔哩哔哩",
     "淘宝", "京东", "地图", "相机", "照片", "画图", "控制面板", "回收站", "任务栏", "开始菜单", "桌面",
 ];
 
@@ -79,6 +79,18 @@ impl Gate {
 
     pub fn from_audio(audio: &crate::config::Audio) -> Self {
         Self::new(audio.auto_talk_gate, audio.auto_talk_wake_word.clone())
+    }
+
+    /// 把内部拦截原因转成气泡上能给用户看的中文说明（保留原始原因兜底）。
+    pub fn notice(&self, why: &str) -> String {
+        match why {
+            "not an instruction" => "门控拦截：未识别为指令".into(),
+            "no wake word" => format!("门控拦截：未说唤醒词“{}”", self.wake_word),
+            "wake word only" => "门控拦截：只听到唤醒词".into(),
+            "empty wake word" => "门控拦截：未配置唤醒词".into(),
+            "empty" => "没听清".into(),
+            other => format!("门控拦截：{other}"),
+        }
     }
 
     pub fn check(&self, text: &str) -> Decision {
@@ -164,5 +176,24 @@ mod tests {
             assert_eq!(check(AutoTalkGate::Off, line), Decision::Pass(line.into()));
         }
         assert!(matches!(check(AutoTalkGate::Intent, "   "), Decision::Drop(_)));
+    }
+
+    #[test]
+    fn doubao_and_short_app_name_pass_intent_gate() {
+        assert_eq!(check(AutoTalkGate::Intent, "打开豆包"), Decision::Pass("打开豆包".into()));
+        // ASR 偶尔只留下应用名：豆包也应当被识别为指令，而不是以 “not an instruction” 丢掉。
+        assert_eq!(check(AutoTalkGate::Intent, "豆包"), Decision::Pass("豆包".into()));
+        assert_eq!(check(AutoTalkGate::Intent, "帮我打开豆包"), Decision::Pass("帮我打开豆包".into()));
+        assert!(looks_like_intent("打开 Doubao"));
+    }
+
+    #[test]
+    fn gate_drop_has_a_user_facing_reason() {
+        let intent = Gate::new(AutoTalkGate::Intent, "小助手");
+        assert_eq!(intent.notice("not an instruction"), "门控拦截：未识别为指令");
+        let wake = Gate::new(AutoTalkGate::Wake, "小助手");
+        assert_eq!(wake.notice("no wake word"), "门控拦截：未说唤醒词“小助手”");
+        assert_eq!(wake.notice("wake word only"), "门控拦截：只听到唤醒词");
+        assert_eq!(intent.notice("something else"), "门控拦截：something else");
     }
 }

@@ -269,6 +269,8 @@ mod tests {
             ("打开 Edge", "Microsoft Edge"),
             ("打开 Firefox", "Firefox"),
             ("打开抖音", "抖音"),
+            ("打开豆包", "豆包"),
+            ("麻烦帮我打开 doubao 一下", "豆包"),
             ("打开网易云音乐", "网易云音乐"),
         ] {
             assert_eq!(open(text).as_deref(), Some(want), "{text}");
@@ -333,6 +335,7 @@ mod tests {
     fn split_local_breaks_compound_local_commands_and_strips_shunbian() {
         assert_eq!(split_local("打开Firefox然后打开抖音"), vec!["打开Firefox", "打开抖音"]);
         assert_eq!(split_local("打开Firefox然后打开抖音顺便打开微信"), vec!["打开Firefox", "打开抖音", "打开微信"]);
+        assert_eq!(split_local("打开豆包然后打开Firefox"), vec!["打开豆包", "打开Firefox"]);
         assert_eq!(split_local("打开Firefox，打开抖音；打开微信"), vec!["打开Firefox", "打开抖音", "打开微信"]);
         // 含有任一段不是纯本地指令时不拆，交回模型
         assert!(split_local("打开记事本然后输入你好").is_empty());

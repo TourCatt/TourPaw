@@ -76,6 +76,10 @@ export interface Snapshot {
   busy: boolean;
   mic: string;
   micOn: boolean;
+  /** 气泡实时转写：最新识别文字（空串表示暂无） */
+  heardText: string;
+  /** 气泡提示：没听清 / 门控拦截原因（过几秒自动消失） */
+  heardNotice: string | null;
   error: string | null;
   fatal: string | null;
   version: string;

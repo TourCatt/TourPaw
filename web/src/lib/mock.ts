@@ -37,9 +37,11 @@ export function mockSnapshot(selftest: string | null): Snapshot | null {
     busy: s.status === "executing",
     mic: "Windows 默认",
     micOn: true,
+    heardText: s.listening ? "打开豆" : "",
+    heardNotice: null,
     error: null,
     fatal: null,
-    version: "0.3.2",
+    version: "0.3.3",
     hook: {
       keyboard: true,
       mouse: true,
