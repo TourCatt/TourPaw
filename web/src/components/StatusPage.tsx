@@ -197,6 +197,14 @@ export function StatusPage({ snap, settings, onAction, onPreset }: StatusPagePro
           </div>
         </div>
 
+        {snap.queued.length > 0 && (
+          <div data-testid="command-queue" className="mt-2 rounded-lg border border-sky-400/35 bg-sky-500/10 px-2.5 py-1.5 text-[11px] leading-snug text-sky-800">
+            <span className="font-semibold">排队 {snap.queued.length} 条</span>
+            <span className="text-sky-700/80"> · 当前任务完成后自动执行：</span>
+            <span className="font-medium break-words">{snap.queued.join(" → ")}</span>
+          </div>
+        )}
+
         <div data-testid="hook-selfcheck" className="mt-2 flex items-start gap-1.5 border-t border-white/55 pt-2 text-[10.5px] leading-snug" title={hook.title}>
           <span className={cn("mt-1 size-1.5 shrink-0 rounded-full", hook.dot)} />
           <span className={cn("min-w-0 whitespace-normal break-words", hook.cls)}>{hook.text}</span>

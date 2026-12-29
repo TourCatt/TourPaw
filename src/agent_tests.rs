@@ -2224,7 +2224,9 @@ async fn six_numbers_and_a_field_take_one_answer() {
         let (s, asked) = keypad(if session { "keypad-line" } else { "keypad-row" }, 9, session).await;
         println!("nine steps in one answer: {s:.1} s");
         assert_eq!(asked, 1);
-        assert!(s < 5.0, "{s}");
+        // 九个步骤共用一个回答的正常耗时约 4.5 s；全量并行测试时调度抖动会额外带来 0.3–0.5 s，
+        // 留 1 s 余量避免把测试进程的调度延迟误判成模型回合变慢（三回合对照测试仍要求 < 9 s）。
+        assert!(s < 5.5, "{s}");
     }
 }
 

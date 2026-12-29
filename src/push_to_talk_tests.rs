@@ -2,6 +2,7 @@
 use super::*;
 use crate::auth::Auth;
 use crate::config::{Api, Provider, Transcribe};
+use crate::gui::Cmd;
 use crate::transcriber::{Transcriber, tests as service};
 use crate::console_input::Typed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -450,6 +451,61 @@ async fn one_utterance_with_three_local_commands_is_split_and_all_run() {
         r.a.on_tick();
     }
     assert!(r.a.queued_said.is_empty());
+}
+
+/// 图形界面文字指令：和语音自动监听走同一条本地快车道 + 连续队列，一次拆三句，首条执行、后两条排队并依次完成。
+#[tokio::test]
+async fn typed_gui_text_splits_three_local_commands_into_queue_and_runs_in_order() {
+    let mut r = held("typed-triple", None);
+    r.a.cfg.model.quick = true;
+    r.a.on_gui(Cmd::Text("   ".into()));
+    assert!(!r.a.task_busy() && r.a.task.heard.is_empty(), "empty input must not send");
+
+    r.a.on_gui(Cmd::Text("打开Firefox 然后打开抖音 顺便打开微信".into()));
+    assert_eq!(r.a.task.heard, "打开Firefox");
+    assert!(r.a.acting.is_some(), "first typed command starts immediately via local fast lane");
+    assert_eq!(
+        r.a.queued_said.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(),
+        vec!["打开抖音", "打开微信"],
+        "remaining two clauses wait in the continuous queue"
+    );
+    let snap = r.a.snapshot();
+    assert_eq!(snap.task, "打开Firefox");
+    assert_eq!(snap.queued, vec!["打开抖音", "打开微信"], "HUD/main panel can show queued commands");
+    assert!(r.written().contains("\"ev\":\"text_submit\""), "{}", r.written());
+    assert!(r.written().contains("\"ev\":\"said_split\""), "{}", r.written());
+
+    for want in ["open_app(\"Firefox\")", "open_app(\"抖音\")", "open_app(\"微信\")"] {
+        let step = r.a.acting.as_ref().expect("next typed command started").running.expect("job running");
+        r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: false, drifted: false, started: Some(Instant::now()), acted: Instant::now() });
+        assert_eq!(r.presses().last().map(String::as_str), Some(want));
+        r.a.on_tick();
+    }
+    assert!(r.a.queued_said.is_empty());
+    assert!(r.a.snapshot().queued.is_empty());
+}
+
+/// 执行中继续打字：新指令进入同一队列，当前任务不被打断；发送“停”立即打断并清空队列。
+#[tokio::test]
+async fn typed_gui_text_queues_while_busy_and_stop_interrupts() {
+    let mut r = held("typed-queue-stop", None);
+    r.a.cfg.model.quick = true;
+    r.a.on_gui(Cmd::Text("打开Firefox".into()));
+    assert!(r.a.acting.is_some() && r.a.task_busy());
+
+    r.a.on_gui(Cmd::Text("然后打开抖音".into()));
+    assert_eq!(r.a.task.heard, "打开Firefox", "current task keeps running while typing next command");
+    assert_eq!(r.a.queued_said.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), vec!["打开抖音"]);
+    assert_eq!(r.a.snapshot().queued, vec!["打开抖音"]);
+    assert!(r.written().contains("\"ev\":\"said_queued\""), "{}", r.written());
+
+    let before = r.a.generation.load(Ordering::Relaxed);
+    r.a.on_gui(Cmd::Text("停".into()));
+    assert!(r.a.queued_said.is_empty(), "typed stop clears the queue");
+    assert!(r.a.task.heard.is_empty(), "typed stop interrupts the running task");
+    assert!(r.a.task.finished.is_none());
+    assert!(r.a.generation.load(Ordering::Relaxed) > before, "running action is aborted immediately");
+    assert!(r.written().contains("\"ev\":\"said_interrupt\"") && r.written().contains("\"kind\":\"stop\""), "{}", r.written());
 }
 
 /// 全双工插嘴：当前动作执行中，自动监听的半句里一出现“停/等一下”就立即打断，不等整句到达。

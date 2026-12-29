@@ -56,6 +56,8 @@ export interface Snapshot {
   status: Status;
   task: string;
   lastAction: string;
+  /** 已排队、等待当前任务完成后自动执行的后续指令 */
+  queued: string[];
   provider: string;
   model: string;
   effort: string;
@@ -223,12 +225,15 @@ export interface UpdateInfo {
 
 export type ActionName = "start_dry" | "start_exec" | "stop" | "pause" | "mute" | "quit";
 export type WindowAction = "minimize" | "hide" | "show" | "drag" | "quit";
-export type HudAction = "drag" | "show_main";
+export type HudAction = "show_main";
+export type HudDragAction = "drag" | "drag_bubble";
 
 export const api = {
   snapshot: () => invoke<Snapshot>("snapshot"),
   runtimeInfo: () => invoke<RuntimeInfo>("runtime_info"),
   sendAction: (action: ActionName, value?: boolean) => invoke<void>("send_action", { action, value: value ?? null }),
+  sendText: (text: string) => invoke<void>("send_text", { text }),
+  hudInputFocus: (active: boolean) => invoke<void>("hud_input_focus", { active }),
   getSettings: async (): Promise<SettingsView> => {
     let lastErr: unknown;
     for (let i = 0; i < 10; i += 1) {
@@ -251,6 +256,9 @@ export const api = {
   revertHudSettings: () => invoke<void>("revert_hud_settings"),
   resetHudPosition: () => invoke<SettingsView>("reset_hud_position"),
   hudAction: (action: HudAction) => invoke<void>("hud_action", { action }),
+  hudDragBegin: (action: HudDragAction) => invoke<void>("hud_drag_begin", { action }),
+  hudDragMove: () => invoke<void>("hud_drag_move"),
+  hudDragEnd: () => invoke<HudLayout>("hud_drag_end"),
   hudLayout: () => invoke<HudLayout>("hud_layout"),
   hudBarWidth: (cssWidth: number) => invoke<void>("hud_bar_width", { cssWidth }),
   hudBubble: (show: boolean, ttlMs?: number) => invoke<HudLayout>("hud_bubble", { show, ttlMs: ttlMs ?? null }),

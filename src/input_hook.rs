@@ -572,6 +572,8 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
         // 与键盘同样收紧：真实鼠标点击一定没有 LLMHF_INJECTED，不会因为 dwExtraInfo 被当成模型注入。
         let raw_injected = m.flags & LLMHF_INJECTED != 0;
         let injected = raw_injected && is_ours(m.dwExtraInfo);
+        // 点在 TourPaw 自己的主面板 / HUD 气泡（含无激活窗口首次点击）时，是操作自家界面，不算接管桌面。
+        let on_ours = !raw_injected && crate::input::point_hits_our_window(m.pt.x, m.pt.y);
         let ev = match w.0 as u32 {
             WM_MOUSEMOVE => {
                 let mut p = Default::default();
@@ -593,7 +595,11 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
             let (Some((core, sink, health)), Some(ev)) = (s, ev) else { return Verdict::default() };
             health.mouse_events.fetch_add(1, Ordering::Relaxed);
             health.last_mouse_ms.store(now_ms(), Ordering::Relaxed);
-            let (g, v) = core.mouse(ev, (m.pt.x, m.pt.y), injected, Instant::now());
+            let (g, v) = if on_ours {
+                (None, Verdict::default())
+            } else {
+                core.mouse(ev, (m.pt.x, m.pt.y), injected, Instant::now())
+            };
             if let Some(g) = g {
                 let _ = sink.send(g);
             }
@@ -629,7 +635,8 @@ pub fn start(core: Core, generation: Arc<AtomicU64>, health: Arc<Health>, log: O
             // still typing their next sentence.
             if let GuardEv::Takeover(touch) = ev {
                 let typing = touch == Touch::Key && crate::input::real_terminal_in_front();
-                if typing || crate::input::real_console_in_front() {
+                // 主面板或气泡输入框在前台时，用户是在给 TourPaw 打字/点按钮，和终端一样不暂停执行。
+                if typing || crate::input::real_console_in_front() || crate::input::our_window_in_front() {
                     continue;
                 }
             }

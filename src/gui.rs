@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, 
 
 // ---------- agent 与 GUI 之间共享的命令 / 快照 ----------
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Cmd {
     /// 开始会话，仅记录（dry run）
     StartDry,
@@ -28,6 +28,8 @@ pub enum Cmd {
     Pause,
     /// auto_talk 静音开关
     Muted(bool),
+    /// 图形界面文字指令：与自动监听转写同一条队列 / 本地快车道
+    Text(String),
     /// 退出程序
     Quit,
 }
@@ -91,6 +93,8 @@ pub struct Snapshot {
     pub status: Status,
     pub task: String,
     pub last_action: String,
+    /// 已排队、等待当前任务结束后自动执行的后续指令（最多 5 条）
+    pub queued: Vec<String>,
     pub provider: String,
     pub model: String,
     pub effort: String,
@@ -137,6 +141,7 @@ impl Shared {
             status: Status::Idle,
             task: "—".into(),
             last_action: "—".into(),
+            queued: Vec::new(),
             provider: cfg.provider.label(),
             model: cfg.provider.model.clone(),
             effort: cfg.provider.effort.clone(),
@@ -346,6 +351,8 @@ struct HudRuntime {
     icon_vis: i32,
     /// 旁侧气泡的物理宽度
     bubble_px: i32,
+    /// 旁侧气泡展开后的物理高度（含底部文字输入行）
+    bubble_py: i32,
     expanded: bool,
     side_left: bool,
     /// 设置页开的“鼠标穿透”：整窗穿透
@@ -354,7 +361,81 @@ struct HudRuntime {
 
 impl Default for HudRuntime {
     fn default() -> Self {
-        Self { mode: "bar".into(), icon_px: 68, icon_vis: 56, bubble_px: 244, expanded: false, side_left: false, user_through: false }
+        Self { mode: "bar".into(), icon_px: 68, icon_vis: 56, bubble_px: 244, bubble_py: 0, expanded: false, side_left: false, user_through: false }
+    }
+}
+
+/// 拖动开始时的 HUD 形态快照：整个拖动过程由前端指针事件驱动窗口整体平移，
+/// 图标与气泡始终属于同一个窗口，不会再出现“气泡留在原地、图标被拖走”的分离。
+#[derive(Clone, Copy, Debug)]
+struct HudDragShape {
+    icon_mode: bool,
+    expanded: bool,
+    side_left: bool,
+    icon_px: i32,
+    bubble_px: i32,
+    bubble_py: i32,
+}
+
+impl HudDragShape {
+    fn of(rt: &HudRuntime) -> Self {
+        let icon_px = rt.icon_px.max(1);
+        Self {
+            icon_mode: rt.mode == "icon",
+            expanded: rt.mode == "icon" && rt.expanded,
+            side_left: rt.side_left,
+            icon_px,
+            bubble_px: rt.bubble_px.max(1),
+            bubble_py: rt.bubble_py.max(icon_px),
+        }
+    }
+
+    fn icon_window_size(&self) -> Option<(i32, i32)> {
+        if !self.icon_mode {
+            return None;
+        }
+        if self.expanded {
+            Some((self.icon_px + self.bubble_px, self.icon_px.max(self.bubble_py)))
+        } else {
+            Some((self.icon_px, self.icon_px))
+        }
+    }
+
+    /// 展开态窗口左上角换算回图标在屏幕上的左上角，用于持久化 icon_x/icon_y。
+    fn icon_screen_pos(&self, window: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+        if !self.expanded {
+            return window;
+        }
+        let x = if self.side_left { window.0 + size.0 - self.icon_px } else { window.0 };
+        let y = window.1 + (size.1 - self.icon_px) / 2;
+        (x, y)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HudDragState {
+    cursor: (i32, i32),
+    window: (i32, i32),
+    shape: HudDragShape,
+    /// 圆图标单击（没拖动）时切换气泡；气泡/状态栏本体拖动不切换。
+    toggle_on_click: bool,
+    moved: bool,
+}
+
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return None;
+        }
+        Some((pt.x, pt.y))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 }
 
@@ -392,6 +473,8 @@ struct Bridge {
     hud_dragging: Arc<AtomicBool>,
     /// HUD 双形态运行时状态。
     hud_runtime: Arc<std::sync::Mutex<HudRuntime>>,
+    /// HUD 指针拖动会话（开始时的光标/窗口位置与形态快照）。
+    hud_drag: std::sync::Mutex<Option<HudDragState>>,
     /// 设置页实时预览；不写 settings.toml，取消时恢复磁盘中的配置。
     hud_preview: Arc<std::sync::Mutex<Option<HudPreviewState>>>,
     /// window-vibrancy Acrylic 的实际应用状态（主面板 / HUD 共用）。
@@ -407,8 +490,9 @@ fn hud_bar_factor(prefs: &crate::config::Hud) -> f64 {
 }
 /// 小图标四周留白（逻辑像素，单边）。
 const HUD_ICON_PAD: f64 = 6.0;
-/// 小图标旁侧气泡的逻辑宽度。
+/// 小图标旁侧气泡的逻辑宽度 / 高度（高度含底部文字指令输入行）。
 const HUD_BUBBLE_W: f64 = 244.0;
+const HUD_BUBBLE_H: f64 = 120.0;
 
 fn icon_rgba() -> Vec<u8> {
     image::load_from_memory(include_bytes!("../icons/32x32.png"))
@@ -724,7 +808,26 @@ fn set_click_through(hwnd: isize, through: bool) {
     }
 }
 
-/// 判断光标是否落在小图标圆内（仅图标可交互，图标外和气泡区域全部点击穿透）。
+/// 切换 HUD 窗口的 WS_EX_NOACTIVATE。默认显示不抢焦点；只有用户在气泡输入框打字时才临时允许激活。
+fn set_no_activate(hwnd: isize, on: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let mut ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if on {
+            ex |= WS_EX_NOACTIVATE.0;
+        } else {
+            ex &= !WS_EX_NOACTIVATE.0;
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+    }
+}
+
+/// 判断光标是否落在小图标圆内（收起时只有图标可交互，图标外点击穿透；气泡展开后整窗可交互由调用方处理）。
 fn cursor_in_icon(hwnd: isize, rt: &HudRuntime) -> bool {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
@@ -761,19 +864,13 @@ fn raise_no_activate_hwnd(hwnd: isize) {
 /// 顶部状态栏：不抢焦点的显示方式。SW_SHOWNOACTIVATE 不会激活窗口，也不抢键盘焦点。
 fn show_no_activate(window: &WebviewWindow) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
-        WS_EX_NOACTIVATE,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
     if let Some(hwnd) = window_hwnd(window) {
         let h = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
             // 兜底禁止激活：即使 Tauri/WebView2 在首次显示时尝试抢焦点，WS_EX_NOACTIVATE 窗口
             // 也不会成为前台窗口（验收全程不抢用户焦点）。
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_NOACTIVATE.0 == 0 {
-                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE.0) as isize);
-            }
+            set_no_activate(hwnd, true);
             // 进程由隐藏启动器（STARTF_USESHOWWINDOW=SW_HIDE）拉起时，第一次 ShowWindow 会被
             // 启动信息覆盖成 SW_HIDE；连调两次可保证首次无激活显示成功且始终不抢焦点。
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -842,14 +939,6 @@ fn clamp_hud_rect(pos: (i32, i32), size: (i32, i32), area: (i32, i32, i32, i32),
     (x, y)
 }
 
-fn clamp_hud_position(hud: &WebviewWindow, pos: (i32, i32), snap: bool) -> (i32, i32) {
-    let (ax, ay, aw, ah, scale) = hud_monitor_area(hud);
-    let size = hud.outer_size().ok();
-    let w = size.as_ref().map(|s| s.width as i32).unwrap_or(600);
-    let h = size.as_ref().map(|s| s.height as i32).unwrap_or(HUD_HEIGHT as i32);
-    clamp_hud_rect(pos, (w, h), (ax, ay, aw, ah), scale, snap)
-}
-
 /// 按形态把窗口尺寸/穿透应用到 HUD，并重置为收起态。调用方随后负责定位。
 fn apply_hud_style(hud: &WebviewWindow, prefs: &crate::config::Hud, rt: &mut HudRuntime) {
     let scale = hud_scale(hud);
@@ -864,12 +953,14 @@ fn apply_hud_style(hud: &WebviewWindow, prefs: &crate::config::Hud, rt: &mut Hud
         rt.icon_vis = ((prefs.icon_size as f64) * scale).round().max(1.0) as i32;
         let pad = (HUD_ICON_PAD * scale).round() as i32;
         rt.icon_px = rt.icon_vis + 2 * pad;
-        rt.bubble_px = (HUD_BUBBLE_W * scale).round() as i32;
+        rt.bubble_px = (HUD_BUBBLE_W * scale).round().max(1.0) as i32;
+        rt.bubble_py = (HUD_BUBBLE_H * scale).round().max(1.0) as i32;
         let _ = hud.set_size(PhysicalSize::new(rt.icon_px as u32, rt.icon_px as u32));
     } else {
         rt.icon_px = 0;
         rt.icon_vis = 0;
         rt.bubble_px = 0;
+        rt.bubble_py = 0;
         let bs = hud_bar_factor(prefs);
         let _ = hud.set_size(PhysicalSize::new(((prefs.width as f64) * bs * scale).round() as u32, (HUD_HEIGHT * bs * scale).round() as u32));
     }
@@ -978,8 +1069,10 @@ fn hud_bubble_impl(app: &AppHandle, show: bool, ttl_ms: Option<u64>) -> Result<H
     let size = hud.outer_size().map_err(|e| e.to_string())?;
     let icon_px = rt.icon_px.max(1);
     let bubble_px = rt.bubble_px.max(1);
+    let bubble_py = rt.bubble_py.max(icon_px);
     let icon_left = if rt.expanded && rt.side_left { pos.x + size.width as i32 - icon_px } else { pos.x };
-    let top = pos.y;
+    // 气泡比图标高（底部带输入行）：展开时以图标圆心为基准向上下同时扩展，图标屏幕位置不变。
+    let icon_top = if rt.expanded { pos.y + (size.height as i32 - icon_px) / 2 } else { pos.y };
     if show {
         let (ax, ay, aw, ah, _scale) = hud_monitor_area(&hud);
         let center = icon_left + icon_px / 2;
@@ -991,31 +1084,36 @@ fn hud_bubble_impl(app: &AppHandle, show: bool, ttl_ms: Option<u64>) -> Result<H
             side_left = true;
         }
         let total_w = icon_px + bubble_px;
+        let total_h = icon_px.max(bubble_py);
         let new_x = if side_left { icon_left - bubble_px } else { icon_left };
         let new_x = new_x.clamp(ax, (ax + aw - total_w).max(ax));
-        let new_y = top.clamp(ay, (ay + ah - icon_px).max(ay));
-        // 在窗口放大成气泡之前抓取展开区域：此时气泡那一半仍是纯桌面背景，无需隐藏窗口。
-        // 只抓气泡本身（不含仍留在屏幕上的圆形图标），避免图标被卷进模糊背景。
+        let center_y = icon_top + icon_px / 2;
+        let new_y = (center_y - total_h / 2).clamp(ay, (ay + ah - total_h).max(ay));
+        // 在窗口放大成气泡之前抓取展开区域：此时气泡区域还是纯桌面背景，无需隐藏窗口；
+        // 图标区域一起抓进来也只会被图标本身盖住，气泡部分能获得位置完全对齐的模糊背景。
         invalidate_hud_backdrop_cache();
         #[cfg(target_os = "windows")]
         {
-            let cap_x = if side_left { new_x } else { new_x + icon_px };
-            if let Some(url) = hud_backdrop_data_url(cap_x, new_y, bubble_px, icon_px) {
+            if let Some(url) = hud_backdrop_data_url(new_x, new_y, total_w, total_h) {
                 if let Ok(mut c) = HUD_BACKDROP_CACHE.lock() {
-                    *c = Some((new_x, new_y, total_w, icon_px, url));
+                    *c = Some((new_x, new_y, total_w, total_h, url));
                 }
             }
         }
         let _ = hud.set_position(PhysicalPosition::new(new_x, new_y));
-        let _ = hud.set_size(PhysicalSize::new(total_w as u32, icon_px as u32));
+        let _ = hud.set_size(PhysicalSize::new(total_w as u32, total_h as u32));
         rt.expanded = true;
         rt.side_left = side_left;
     } else {
         // 先移动（靠左展开时窗口左边缘在气泡左侧，需右移到图标原位置）再缩小。
         invalidate_hud_backdrop_cache();
-        let _ = hud.set_position(PhysicalPosition::new(icon_left, top));
+        let _ = hud.set_position(PhysicalPosition::new(icon_left, icon_top));
         let _ = hud.set_size(PhysicalSize::new(icon_px as u32, icon_px as u32));
+        if let Some(hwnd) = window_hwnd(&hud) {
+            set_no_activate(hwnd, true);
+        }
         rt.expanded = false;
+        rt.side_left = false;
     }
     let layout = HudLayout::of(&rt);
     let expanded_now = rt.expanded;
@@ -1029,7 +1127,16 @@ fn hud_bubble_impl(app: &AppHandle, show: bool, ttl_ms: Option<u64>) -> Result<H
 }
 
 fn spawn_bubble_timer(app: &AppHandle, my_gen: u64, ttl_ms: Option<u64>, slot: &'static AtomicU64) {
-    let ttl = ttl_ms.unwrap_or(3500).clamp(500, 15000);
+    let Some(raw) = ttl_ms else {
+        // 默认自动收起
+        spawn_bubble_timer(app, my_gen, Some(3500), slot);
+        return;
+    };
+    // 0 = 固定展开（用户正在气泡输入框里打字/排队），不自动收起。
+    if raw == 0 {
+        return;
+    }
+    let ttl = raw.clamp(500, 15000);
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(ttl));
@@ -1536,6 +1643,9 @@ fn reset_hud_position(bridge: State<'_, Bridge>, app: AppHandle) -> Result<Setti
     file.clear_hud_position().map_err(|e| format!("重置状态栏位置失败：{e:#}"))?;
     file.save().map_err(|e| format!("重置状态栏位置失败：{e:#}"))?;
     bridge.hud_dragging.store(false, Ordering::Relaxed);
+    if let Ok(mut drag) = bridge.hud_drag.lock() {
+        *drag = None;
+    }
     if let Some(hud) = app.get_webview_window("hud") {
         let saved = file.hud();
         {
@@ -1651,31 +1761,131 @@ fn hud_context_menu(app: AppHandle, bridge: State<'_, Bridge>) -> Result<(), Str
 }
 
 #[tauri::command]
-fn hud_action(action: String, bridge: State<'_, Bridge>, app: AppHandle) -> Result<(), String> {
+fn hud_action(action: String, app: AppHandle) -> Result<(), String> {
     match action.as_str() {
-        "drag" => {
-            // 小图标展开气泡时先收起，再拖动图标，避免整块气泡区域跟着移动。
-            if bridge.hud_runtime.lock().map(|r| r.mode == "icon" && r.expanded).unwrap_or(false) {
-                let _ = hud_bubble_impl(&app, false, None);
-            }
-            let hud = app.get_webview_window("hud").ok_or_else(|| "找不到状态栏窗口".to_string())?;
-            bridge.hud_dragging.store(true, Ordering::Relaxed);
-            // 拖动期间临时降级：清掉 Acrylic 并让前端切实色，松手后恢复毛玻璃。
-            downgrade_glass_for_drag(&app, "hud");
-            std::thread::sleep(Duration::from_millis(12));
-            let res = hud.start_dragging().map_err(|e| {
-                bridge.hud_dragging.store(false, Ordering::Relaxed);
-                e.to_string()
-            });
-            restore_glass_after_drag(&app, "hud");
-            res
-        }
         "show_main" => {
             show_main(&app);
             Ok(())
         }
         other => Err(format!("未知状态栏动作：{other}")),
     }
+}
+
+/// HUD 拖动开始：前端在 pointerdown 时调用；此时只记录起点并钉住气泡/降级毛玻璃，
+/// 真正的窗口移动由 pointermove 驱动 hud_drag_move 完成，图标和气泡作为同一个窗口整体跟随。
+#[tauri::command]
+fn hud_drag_begin(action: String, app: AppHandle, bridge: State<'_, Bridge>) -> Result<(), String> {
+    let hud = app.get_webview_window("hud").ok_or_else(|| "找不到状态栏窗口".to_string())?;
+    let shape = {
+        let rt = bridge.hud_runtime.lock().map_err(|_| "HUD 状态锁失败".to_string())?;
+        HudDragShape::of(&rt)
+    };
+    let cursor = cursor_screen_pos().ok_or_else(|| "无法获取鼠标位置".to_string())?;
+    let pos = hud.outer_position().map_err(|e| e.to_string())?;
+    // 气泡展开时拖动：钉住气泡（取消自动收起计时），整个窗口带着气泡一起平移。
+    if shape.icon_mode && shape.expanded {
+        let _ = hud_bubble_impl(&app, true, Some(0));
+    }
+    {
+        let mut drag = bridge.hud_drag.lock().map_err(|_| "HUD 拖动状态锁失败".to_string())?;
+        *drag = Some(HudDragState {
+            cursor,
+            window: (pos.x, pos.y),
+            shape,
+            toggle_on_click: shape.icon_mode && action == "drag",
+            moved: false,
+        });
+    }
+    bridge.hud_dragging.store(true, Ordering::Relaxed);
+    downgrade_glass_for_drag(&app, "hud");
+    Ok(())
+}
+
+/// HUD 拖动中：每帧按“当前光标 - 起点光标”把整个窗口平移到起点窗口位置 + 偏移。
+#[tauri::command]
+fn hud_drag_move(app: AppHandle, bridge: State<'_, Bridge>) -> Result<(), String> {
+    let Some(cursor) = cursor_screen_pos() else { return Ok(()) };
+    let target = {
+        let mut guard = bridge.hud_drag.lock().map_err(|_| "HUD 拖动状态锁失败".to_string())?;
+        let Some(d) = guard.as_mut() else { return Ok(()) };
+        let dx = cursor.0 - d.cursor.0;
+        let dy = cursor.1 - d.cursor.1;
+        if dx.abs() + dy.abs() >= 3 {
+            d.moved = true;
+        }
+        (d.window.0 + dx, d.window.1 + dy)
+    };
+    if let Some(hud) = app.get_webview_window("hud") {
+        let _ = hud.set_position(PhysicalPosition::new(target.0, target.1));
+    }
+    Ok(())
+}
+
+/// 拖动结束：夹回工作区、吸边并保存位置；没拖动则按形态处理单击（圆图标切换气泡）。
+#[tauri::command]
+fn hud_drag_end(app: AppHandle, bridge: State<'_, Bridge>) -> Result<HudLayout, String> {
+    let taken = bridge.hud_drag.lock().map_err(|_| "HUD 拖动状态锁失败".to_string())?.take();
+    let Some(mut d) = taken else {
+        bridge.hud_dragging.store(false, Ordering::Relaxed);
+        restore_glass_after_drag(&app, "hud");
+        let rt = bridge.hud_runtime.lock().map_err(|_| "HUD 状态锁失败".to_string())?;
+        return Ok(HudLayout::of(&rt));
+    };
+    let mut final_pos = d.window;
+    if let Some(cursor) = cursor_screen_pos() {
+        let dx = cursor.0 - d.cursor.0;
+        let dy = cursor.1 - d.cursor.1;
+        if dx.abs() + dy.abs() >= 3 {
+            d.moved = true;
+        }
+        if d.moved {
+            final_pos = (d.window.0 + dx, d.window.1 + dy);
+        }
+    }
+    let result = (|| -> Result<HudLayout, String> {
+        let hud = app.get_webview_window("hud").ok_or_else(|| "找不到状态栏窗口".to_string())?;
+        if d.moved {
+            let _ = hud.set_position(PhysicalPosition::new(final_pos.0, final_pos.1));
+            finalize_hud_drag(&app, &bridge.info.settings_path, &hud, d.shape, final_pos);
+        } else if d.shape.icon_mode && d.toggle_on_click {
+            // 圆图标单击：收起态展开气泡，展开态收起气泡（开关）。
+            if d.shape.expanded {
+                let _ = hud_bubble_impl(&app, false, None)?;
+            } else {
+                let _ = hud_bubble_impl(&app, true, Some(4000))?;
+            }
+        }
+        let rt = bridge.hud_runtime.lock().map_err(|_| "HUD 状态锁失败".to_string())?;
+        Ok(HudLayout::of(&rt))
+    })();
+    restore_glass_after_drag(&app, "hud");
+    bridge.hud_dragging.store(false, Ordering::Relaxed);
+    result
+}
+
+fn finalize_hud_drag(app: &AppHandle, settings_path: &Path, hud: &WebviewWindow, shape: HudDragShape, current: (i32, i32)) {
+    let snap = gs::SettingsFile::load(settings_path).map(|f| f.hud().snap).unwrap_or(true);
+    let (ax, ay, aw, ah, scale) = hud_monitor_area(hud);
+    let size = shape
+        .icon_window_size()
+        .or_else(|| hud.outer_size().ok().map(|s| (s.width as i32, s.height as i32)))
+        .unwrap_or((600, (HUD_HEIGHT * scale).round() as i32));
+    let np = clamp_hud_rect(current, size, (ax, ay, aw, ah), scale, snap);
+    let _ = hud.set_position(PhysicalPosition::new(np.0, np.1));
+    invalidate_hud_backdrop_cache();
+    // 小图标模式记住的是图标本身的屏幕位置：展开态窗口左上角在气泡一侧，需要换算回图标位置。
+    let saved_pos = if shape.icon_mode { shape.icon_screen_pos(np, size) } else { np };
+    if let Ok(mut f) = gs::SettingsFile::load(settings_path) {
+        let saved_ok = if shape.icon_mode {
+            f.set_hud_icon_position(saved_pos.0, saved_pos.1).is_ok()
+        } else {
+            f.set_hud_position(np.0, np.1).is_ok()
+        };
+        if saved_ok {
+            let _ = f.save();
+        }
+    }
+    let _ = app.emit("hud-moved", serde_json::json!({"x": saved_pos.0, "y": saved_pos.1}));
 }
 
 #[cfg(target_os = "windows")]
@@ -1941,6 +2151,53 @@ fn send_action(action: String, value: Option<bool>, bridge: State<'_, Bridge>, a
         }
         other => Err(format!("未知动作 {other}")),
     }
+}
+
+#[tauri::command]
+fn send_text(text: String, bridge: State<'_, Bridge>) -> Result<(), String> {
+    let words = text.trim();
+    if words.is_empty() {
+        return Err("指令不能为空".into());
+    }
+    if words.chars().count() > 2000 {
+        return Err("指令过长（最多 2000 字）".into());
+    }
+    send(&bridge, Cmd::Text(words.to_string()))
+}
+
+/// 小图标气泡里的输入框需要键盘焦点：用户点中输入框时才临时去掉 WS_EX_NOACTIVATE 并激活 HUD；
+/// 气泡收起时 `hud_bubble_impl(false)` 会立即恢复不抢焦点样式。
+#[tauri::command]
+fn hud_input_focus(active: bool, app: AppHandle) -> Result<(), String> {
+    let hud = app.get_webview_window("hud").ok_or_else(|| "找不到状态栏窗口".to_string())?;
+    let hwnd = window_hwnd(&hud).ok_or_else(|| "找不到状态栏窗口句柄".to_string())?;
+    set_no_activate(hwnd, !active);
+    if active {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+            };
+            let h = HWND(hwnd as *mut core::ffi::c_void);
+            // HUD 平时是 WS_EX_NOACTIVATE；这里只是临时允许它进入前台接键盘。
+            // Windows 的前台锁会拒绝后台进程直接 SetForegroundWindow，先把本线程挂到
+            // 当前前台窗口线程上再置前，点击气泡输入框后真正的物理键盘输入才能落到 HUD。
+            let fg = GetForegroundWindow();
+            let fg_tid = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+            let cur_tid = GetCurrentThreadId();
+            let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+        let _ = hud.set_focus();
+    }
+    Ok(())
 }
 
 /// 给模型看的界面排除验证：先截一张有窗口的对照（品红应当可见），
@@ -2245,16 +2502,14 @@ pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::promp
     let show_in_capture = std::env::var("SAYHAND_TAURI_SHOW_IN_CAPTURE").is_ok_and(|v| v == "1");
     let proxy_child: Arc<std::sync::Mutex<Option<Child>>> = Arc::new(std::sync::Mutex::new(None));
     let proxy_setup = proxy_child.clone();
-    let (hud_move_tx, hud_move_rx) = std::sync::mpsc::channel::<(i32, i32)>();
     let hud_dragging = Arc::new(AtomicBool::new(false));
     let hud_dragging_setup = hud_dragging.clone();
-    let hud_dragging_ev = hud_dragging.clone();
     let hud_runtime: Arc<std::sync::Mutex<HudRuntime>> = Arc::new(std::sync::Mutex::new(HudRuntime::default()));
     let hud_runtime_setup = hud_runtime.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![snapshot, send_action, runtime_info, get_settings, get_provider_settings, list_mics, save_settings, test_provider_connection, apply_preset, save_hud_settings, preview_hud_settings, revert_hud_settings, reset_hud_position, hud_action, hud_layout, hud_bar_width, hud_bubble, hud_context_menu, hud_icon_data, save_hud_icon, open_folder, window_action, hud_backdrop, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![snapshot, send_action, send_text, hud_input_focus, runtime_info, get_settings, get_provider_settings, list_mics, save_settings, test_provider_connection, apply_preset, save_hud_settings, preview_hud_settings, revert_hud_settings, reset_hud_position, hud_action, hud_drag_begin, hud_drag_move, hud_drag_end, hud_layout, hud_bar_width, hud_bubble, hud_context_menu, hud_icon_data, save_hud_icon, open_folder, window_action, hud_backdrop, check_update, install_update])
         .setup(move |app| {
             let win = app.get_webview_window("main").ok_or_else(|| anyhow!("找不到主窗口"))?;
             let hwnd = window_hwnd(&win).unwrap_or(0);
@@ -2297,7 +2552,7 @@ pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::promp
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_id_and_items(app, "tourpaw-tray", &[&open, &start, &stop, &mute, &sep, &logs, &about, &sep2, &quit])?;
-            app.manage(Bridge { shared: shared_setup.clone(), cmd_tx: cmd_setup.clone(), info: info_setup.clone(), mute_item: std::sync::Mutex::new(Some(mute)), proxy: proxy_setup.clone(), hud_dragging: hud_dragging_setup.clone(), hud_runtime: hud_runtime_setup.clone(), hud_preview: Arc::new(std::sync::Mutex::new(None)), glass_state: Arc::new(std::sync::Mutex::new(GlassState::default())) });
+            app.manage(Bridge { shared: shared_setup.clone(), cmd_tx: cmd_setup.clone(), info: info_setup.clone(), mute_item: std::sync::Mutex::new(Some(mute)), proxy: proxy_setup.clone(), hud_dragging: hud_dragging_setup.clone(), hud_runtime: hud_runtime_setup.clone(), hud_drag: std::sync::Mutex::new(None), hud_preview: Arc::new(std::sync::Mutex::new(None)), glass_state: Arc::new(std::sync::Mutex::new(GlassState::default())) });
 
             // 冷启动（所有窗口尚未显示）先探测一次官方 window-vibrancy 路径并清掉；运行期开关只走 SWCA。
             init_official_vibrancy_once(&win);
@@ -2325,59 +2580,15 @@ pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::promp
                         false
                     } else if drag_hit.load(Ordering::Relaxed) {
                         false
+                    } else if rt.expanded {
+                        // 气泡展开后整窗都可交互：气泡里的按钮和输入框不能被点击穿透。
+                        false
                     } else {
                         !cursor_in_icon(hwnd, &rt)
                     };
                     if last != Some(want) {
                         set_click_through(hwnd, want);
                         last = Some(want);
-                    }
-                }
-            })?;
-
-            // HUD 拖动防抖：停手约 320ms 后吸附到工作区边缘并记住位置（只写 [hud] x/y）。
-            let handle_watch = app.handle().clone();
-            let info_watch = info_setup.clone();
-            let shared_watch = shared_setup.clone();
-            std::thread::Builder::new().name("sayhand-hud-watch".into()).spawn(move || {
-                loop {
-                    match hud_move_rx.recv_timeout(Duration::from_millis(400)) {
-                        Ok(mut latest) => {
-                            loop {
-                                match hud_move_rx.recv_timeout(Duration::from_millis(320)) {
-                                    Ok(p) => latest = p,
-                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-                                    Err(_) => return,
-                                }
-                            }
-                            hud_dragging_setup.store(false, Ordering::Relaxed);
-                            if shared_watch.quit.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            if let Some(hud) = handle_watch.get_webview_window("hud") {
-                                let snap = gs::SettingsFile::load(&info_watch.settings_path).map(|f| f.hud().snap).unwrap_or(true);
-                                let cur_mode = gs::SettingsFile::load(&info_watch.settings_path).map(|f| f.hud().mode).unwrap_or_default();
-                                let np = clamp_hud_position(&hud, latest, snap);
-                                let _ = hud.set_position(tauri::PhysicalPosition::new(np.0, np.1));
-                                if let Ok(mut f) = gs::SettingsFile::load(&info_watch.settings_path) {
-                                    let saved_ok = if cur_mode == "icon" {
-                                        f.set_hud_icon_position(np.0, np.1).is_ok()
-                                    } else {
-                                        f.set_hud_position(np.0, np.1).is_ok()
-                                    };
-                                    if saved_ok {
-                                        let _ = f.save();
-                                    }
-                                }
-                                let _ = handle_watch.emit("hud-moved", serde_json::json!({"x": np.0, "y": np.1}));
-                            }
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if shared_watch.quit.load(Ordering::Relaxed) {
-                                return;
-                            }
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
             })?;
@@ -2501,9 +2712,6 @@ pub fn run_gui(cfg: Config, prompts: crate::prompts::Prompts, home: crate::promp
                     let _ = window.hide();
                 }
             }
-            tauri::WindowEvent::Moved(position) if window.label() == "hud" && hud_dragging_ev.load(Ordering::Relaxed) => {
-                let _ = hud_move_tx.send((position.x, position.y));
-            }
             tauri::WindowEvent::Resized(_) if window.label() == "main" => {
                 let app_handle = window.app_handle();
                 if glass_state_get(app_handle, "main") == Some(true) {
@@ -2551,6 +2759,48 @@ mod tests {
         assert_eq!(clamp_hud_rect((2000, 2000), size, area, 1.0, true), (680, 856), "拖出另一侧夹回");
         // 150% 缩放：阈值放大到 24px，仍能吸附
         assert_eq!(clamp_hud_rect((20, 20), size, area, 1.5, true), (0, 0));
+    }
+
+    #[test]
+    fn hud_drag_shape_keeps_icon_and_bubble_together_and_saves_icon_position() {
+        let expanded_left = HudDragShape::of(&HudRuntime {
+            mode: "icon".into(),
+            icon_px: 86,
+            icon_vis: 70,
+            bubble_px: 305,
+            bubble_py: 150,
+            expanded: true,
+            side_left: true,
+            user_through: false,
+        });
+        assert_eq!(expanded_left.icon_window_size(), Some((391, 150)), "整窗拖动时图标+气泡仍是同一个 391x150 窗口");
+        // 气泡在左、图标在右：图标本身的位置要换算回窗口右侧并垂直居中，不能把窗口左上角当成图标位置保存。
+        assert_eq!(expanded_left.icon_screen_pos((100, 200), (391, 150)), (405, 232));
+        let expanded_right = HudDragShape::of(&HudRuntime {
+            mode: "icon".into(),
+            icon_px: 86,
+            icon_vis: 70,
+            bubble_px: 305,
+            bubble_py: 150,
+            expanded: true,
+            side_left: false,
+            user_through: false,
+        });
+        assert_eq!(expanded_right.icon_screen_pos((100, 200), (391, 150)), (100, 232));
+        let collapsed = HudDragShape::of(&HudRuntime {
+            mode: "icon".into(),
+            icon_px: 86,
+            icon_vis: 70,
+            bubble_px: 305,
+            bubble_py: 150,
+            expanded: false,
+            side_left: false,
+            user_through: false,
+        });
+        assert_eq!(collapsed.icon_window_size(), Some((86, 86)));
+        assert_eq!(collapsed.icon_screen_pos((100, 200), (86, 86)), (100, 200));
+        let bar = HudDragShape::of(&HudRuntime { mode: "bar".into(), ..HudRuntime::default() });
+        assert_eq!(bar.icon_window_size(), None, "状态栏模式按实际窗口尺寸保存位置");
     }
 
     #[test]

@@ -243,6 +243,32 @@ pub fn real_terminal_in_front() -> bool {
     matches!(host, "windowsterminal.exe" | "windowsterminalpreview.exe" | "openconsole.exe" | "conhost.exe")
 }
 
+fn hwnd_is_ours(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid != 0 && pid == unsafe { GetCurrentProcessId() }
+}
+
+/// TourPaw 自己的窗口（主面板 / 小图标气泡）在最前面：用户在里面打字、点按钮是在给 TourPaw 下指令，
+/// 和终端一样不算“接管桌面暂停”。
+pub fn our_window_in_front() -> bool {
+    hwnd_is_ours(unsafe { GetForegroundWindow() })
+}
+
+/// 光标位置命中的顶层窗口是否属于 TourPaw 自己。用于无激活 HUD（点击时前台可能还是别的程序）
+/// 和主面板首次激活点击：点在自家输入框/按钮上不应触发用户接管暂停。
+pub fn point_hits_our_window(x: i32, y: i32) -> bool {
+    let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hit.0.is_null() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(hit, GA_ROOT) };
+    hwnd_is_ours(if root.0.is_null() { hit } else { root })
+}
+
 fn token_elevated(process: HANDLE) -> windows::core::Result<bool> {
     unsafe {
         let mut token = HANDLE::default();

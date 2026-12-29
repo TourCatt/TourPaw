@@ -1,13 +1,13 @@
 import type { Snapshot, Status } from "@/lib/api";
 
-const STATE_MAP: Record<string, { status: Status; task: string; action: string; muted: boolean; listening: boolean }> = {
-  preview: { status: "idle", task: "实时预览测试", action: "拖动滑杆", muted: false, listening: false },
-  idle: { status: "idle", task: "准备就绪", action: "等待指令", muted: false, listening: false },
-  listening: { status: "hearing", task: "微信已经打开了", action: "打开微信", muted: false, listening: true },
-  submitted: { status: "submitted", task: "打开记事本并输入今天天气不错", action: "正在转写语音", muted: false, listening: false },
-  thinking: { status: "thinking", task: "打开记事本并输入今天天气不错", action: "正在思考下一步", muted: false, listening: false },
-  executing: { status: "executing", task: "打开记事本并输入今天天气不错", action: "输入文本", muted: false, listening: false },
-  muted: { status: "muted", task: "已暂停语音输入", action: "等待恢复", muted: true, listening: false },
+const STATE_MAP: Record<string, { status: Status; task: string; action: string; queued: string[]; muted: boolean; listening: boolean }> = {
+  preview: { status: "idle", task: "实时预览测试", action: "拖动滑杆", queued: [], muted: false, listening: false },
+  idle: { status: "idle", task: "准备就绪", action: "等待指令", queued: [], muted: false, listening: false },
+  listening: { status: "hearing", task: "微信已经打开了", action: "打开微信", queued: [], muted: false, listening: true },
+  submitted: { status: "submitted", task: "打开记事本并输入今天天气不错", action: "正在转写语音", queued: [], muted: false, listening: false },
+  thinking: { status: "thinking", task: "打开记事本并输入今天天气不错", action: "正在思考下一步", queued: [], muted: false, listening: false },
+  executing: { status: "executing", task: "打开Firefox", action: "正在打开Firefox", queued: ["打开抖音", "打开微信"], muted: false, listening: false },
+  muted: { status: "muted", task: "已暂停语音输入", action: "等待恢复", queued: [], muted: true, listening: false },
 };
 
 export function mockSnapshot(selftest: string | null): Snapshot | null {
@@ -20,6 +20,7 @@ export function mockSnapshot(selftest: string | null): Snapshot | null {
     status: s.status,
     task: s.task,
     lastAction: s.action,
+    queued: s.queued,
     provider: "bailian",
     model: "deepseek-v4.1-flash-1214",
     effort: "max",
@@ -38,7 +39,7 @@ export function mockSnapshot(selftest: string | null): Snapshot | null {
     micOn: true,
     error: null,
     fatal: null,
-    version: "0.3.1",
+    version: "0.3.2",
     hook: {
       keyboard: true,
       mouse: true,

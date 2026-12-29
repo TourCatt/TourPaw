@@ -6,6 +6,7 @@ import { mockSnapshot } from "@/lib/mock";
 import { cn } from "@/lib/utils";
 import { ShortcutFooter } from "@/components/ShortcutFooter";
 import { StatusPage } from "@/components/StatusPage";
+import { CommandInput } from "@/components/CommandInput";
 import { SettingsPage } from "@/components/SettingsPage";
 import { TitleBar } from "@/components/TitleBar";
 
@@ -208,7 +209,7 @@ export default function App() {
       data-dragging={glass.dragging ? "true" : "false"}
       style={shellStyle}
       className={cn(
-        "app-shell fixed inset-0 grid grid-rows-[auto_1fr_auto] min-w-0 overflow-hidden text-[#1c1c28]",
+        "app-shell fixed inset-0 grid grid-rows-[auto_1fr_auto_auto] min-w-0 overflow-hidden text-[#1c1c28]",
         glass.ready ? (glass.glass ? "glass-on" : "glass-off") : "glass-loading",
         glass.dragging && "is-dragging",
       )}
@@ -267,7 +268,7 @@ export default function App() {
             key={notice.id}
             role="status"
             className={cn(
-              "pointer-events-none fixed bottom-[58px] left-1/2 z-40 max-w-[420px] -translate-x-1/2 rounded-2xl border px-3.5 py-2 text-center text-[11.5px] leading-snug shadow-[0_10px_28px_rgba(60,20,90,0.18)] backdrop-blur-xl",
+              "pointer-events-none fixed bottom-[116px] left-1/2 z-40 max-w-[420px] -translate-x-1/2 rounded-2xl border px-3.5 py-2 text-center text-[11.5px] leading-snug shadow-[0_10px_28px_rgba(60,20,90,0.18)] backdrop-blur-xl",
               notice.kind === "ok"
                 ? "border-white/65 bg-white/80 text-[#0a7d4f]"
                 : "border-red-300/70 bg-white/85 text-red-700",
@@ -279,6 +280,9 @@ export default function App() {
       </div>
 
       <ShortcutFooter />
+      <div data-testid="main-command-bar" className="relative z-30 shrink-0 border-t border-white/60 bg-[#f6f3fa]/95 px-3 py-2 shadow-[0_-4px_16px_rgba(60,20,90,0.06)] backdrop-blur-xl">
+        <CommandInput variant="main" onError={(message) => showNotice(message, "err")} />
+      </div>
     </div>
   );
 }

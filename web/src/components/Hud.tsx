@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Mic, Square, VolumeX } from "lucide-react";
-import { api, type HudLayout, type HudPrefs, type Snapshot } from "@/lib/api";
+import { api, type HudDragAction, type HudLayout, type HudPrefs, type Snapshot } from "@/lib/api";
 import { STATUS_META } from "@/lib/status";
 import { mockSnapshot } from "@/lib/mock";
 import { cn } from "@/lib/utils";
 import { HudIconBall, hudListening, hudTone, type HudTone } from "@/components/HudIconBall";
+import { CommandInput } from "@/components/CommandInput";
 
 const DEFAULT_PREFS: HudPrefs = {
   mode: "bar",
@@ -76,7 +77,11 @@ export function Hud() {
   const bubbleTimerRef = useRef<number | null>(null);
   const bubbleCloseTimerRef = useRef<number | null>(null);
   const bubbleOpenRef = useRef(false);
+  const bubblePinnedRef = useRef(false);
   const bubbleAnimRef = useRef(0);
+  /** HUD 指针拖动中：整个窗口（圆图标 + 气泡）一起平移，期间不自动收起/重开气泡。 */
+  const hudDragRef = useRef(false);
+  const hudPointerRef = useRef<{ pointerId: number; action: HudDragAction } | null>(null);
   const prefsModeRef = useRef<HudPrefs["mode"]>("bar");
   const backdropReqRef = useRef(0);
   const barRowRef = useRef<HTMLDivElement>(null);
@@ -118,12 +123,14 @@ export function Hud() {
 
   /** 收起动画：先让气泡在已展开的窗口里缩小/淡出，动画结束再让后端缩窗口。 */
   const collapseBubble = useCallback(() => {
+    if (hudDragRef.current) return;
     if (bubbleTimerRef.current !== null) {
       window.clearTimeout(bubbleTimerRef.current);
       bubbleTimerRef.current = null;
     }
     if (!bubbleOpenRef.current) return;
     bubbleOpenRef.current = false;
+    bubblePinnedRef.current = false;
     bubbleAnimRef.current += 1;
     setBubblePhase("out");
     if (bubbleCloseTimerRef.current !== null) window.clearTimeout(bubbleCloseTimerRef.current);
@@ -141,6 +148,7 @@ export function Hud() {
   const revealBubble = useCallback(
     (ms = BUBBLE_MS) => {
       if (prefsModeRef.current !== "icon") return;
+      if (hudDragRef.current) return;
       if (bubbleTimerRef.current !== null) window.clearTimeout(bubbleTimerRef.current);
       if (bubbleCloseTimerRef.current !== null) {
         window.clearTimeout(bubbleCloseTimerRef.current);
@@ -177,6 +185,28 @@ export function Hud() {
     },
     [collapseBubble, refreshBackdrop],
   );
+
+  /** 气泡输入框聚焦时钉住气泡（ttl=0 后端不自动收起），避免打字时状态变化把气泡收走。 */
+  const pinBubble = useCallback(() => {
+    if (prefsModeRef.current !== "icon") return;
+    bubblePinnedRef.current = true;
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+    void api
+      .hudBubble(true, 0)
+      .then((next) => {
+        if (bubbleOpenRef.current) setLayout(next);
+      })
+      .catch((err) => console.error("hud bubble pin failed", err));
+  }, []);
+
+  const unpinBubble = useCallback(() => {
+    if (!bubblePinnedRef.current) return;
+    bubblePinnedRef.current = false;
+    if (bubbleOpenRef.current) revealBubble(1600);
+  }, [revealBubble]);
 
   useEffect(() => {
     const w = window as unknown as Record<string, unknown>;
@@ -239,8 +269,12 @@ export function Hud() {
         unlistenLayout = await api.onHudLayout((next) => {
           if (!alive) return;
           setLayout(next);
-          if (!next.expanded && bubbleOpenRef.current) {
+          if (next.expanded && !bubbleOpenRef.current) {
+            // 后端从圆图标单击展开气泡（或键盘/外部触发）：补前端动画和自动收起计时。
+            revealBubble();
+          } else if (!next.expanded && bubbleOpenRef.current) {
             bubbleOpenRef.current = false;
+            bubblePinnedRef.current = false;
             bubbleAnimRef.current += 1;
             if (bubbleCloseTimerRef.current !== null) {
               window.clearTimeout(bubbleCloseTimerRef.current);
@@ -252,7 +286,13 @@ export function Hud() {
         });
         unlistenIcon = await api.onHudIcon(() => void refreshIcon());
         unlistenDrag = await api.onGlassDrag((p) => {
-          if (alive && p.target === "hud") setDragging(p.dragging);
+          if (!alive || p.target !== "hud") return;
+          if (p.dragging) {
+            if (hudDragRef.current) setDragging(true);
+          } else if (!hudDragRef.current) {
+            draggingRef.current = false;
+            setDragging(false);
+          }
         });
       } catch (e) {
         console.error("hud listen failed", e);
@@ -293,10 +333,10 @@ export function Hud() {
       unlistenDrag?.();
       clearBubbleTimers();
     };
-  }, [clearBubbleTimers]);
+  }, [clearBubbleTimers, revealBubble]);
 
   const sig = snap
-    ? `${snap.status}|${snap.task}|${snap.lastAction}|${snap.muted}|${snap.sessionOpen}|${snap.levelDb > -58}|${snap.hook?.lastKeyMs ?? 0}`
+    ? `${snap.status}|${snap.task}|${snap.lastAction}|${(snap.queued ?? []).join(",")}|${snap.muted}|${snap.sessionOpen}|${snap.levelDb > -58}|${snap.hook?.lastKeyMs ?? 0}`
     : "";
   useEffect(() => {
     if (!snap || prefs.mode !== "icon" || !prefsLoadedRef.current) {
@@ -305,6 +345,8 @@ export function Hud() {
     }
     if (sigRef.current === sig) return;
     sigRef.current = sig;
+    // 用户正在气泡输入框里打字：保持展开钉住，不因状态变化重置计时或收起。
+    if (bubblePinnedRef.current) return;
     revealBubble();
   }, [sig, prefs.mode, snap, revealBubble]);
 
@@ -358,7 +400,7 @@ export function Hud() {
     const ro = new ResizeObserver(measure);
     ro.observe(row);
     return () => ro.disconnect();
-  }, [snap !== null, snap?.task, snap?.lastAction, snap?.status, snap?.muted, snap?.autoTalk, selftest, prefs.mode, prefs.width, prefs.barScale, barScale, prefs.showTask, prefs.showAction, prefs.showLevel, refreshBackdrop]);
+  }, [snap !== null, snap?.task, snap?.lastAction, snap?.status, snap?.queued?.length, snap?.muted, snap?.autoTalk, selftest, prefs.mode, prefs.width, prefs.barScale, barScale, prefs.showTask, prefs.showAction, prefs.showLevel, refreshBackdrop]);
 
   useEffect(() => {
     if (!snap || selftest === "capture") return;
@@ -413,18 +455,100 @@ export function Hud() {
     void api.sendAction(name, value).catch((err) => console.error("hud action failed", err));
   };
 
-  const onBarMouseDown = (e: React.MouseEvent) => {
-    if (prefs.mouseThrough || e.button !== 0) return;
-    if ((e.target as HTMLElement).closest("button,[data-no-drag]")) return;
-    void api.hudAction("drag").catch((err) => console.error("hud drag failed", err));
+  // 指针拖动：前端用 pointer capture 持续上报，后端按“光标位移”整体移动 HUD 窗口。
+  // 圆图标和气泡在同一个窗口里，拖动时始终一起移动，不会再分离。
+  const startHudPointerDrag = (e: React.PointerEvent, action: HudDragAction) => {
+    if (prefs.mouseThrough || e.button !== 0 || hudPointerRef.current) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button,input,textarea,select,a,form,[data-no-drag]")) return;
+    if (action === "drag_bubble") e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      /* 不支持捕获时窗口仍会跟随光标移动 */
+    }
+    hudPointerRef.current = { pointerId: e.pointerId, action };
+    hudDragRef.current = true;
+    draggingRef.current = true;
+    clearBubbleTimers();
+    setDragging(true);
+    void api.hudDragBegin(action).catch((err) => {
+      console.error("hud drag begin failed", err);
+      hudPointerRef.current = null;
+      hudDragRef.current = false;
+      draggingRef.current = false;
+      setDragging(false);
+    });
   };
 
-  const onIconMouseDown = (e: React.MouseEvent) => {
-    if (prefs.mouseThrough || e.button !== 0) return;
-    // 气泡展开时也允许按住图标拖动：后端 hud_action("drag") 会先收起气泡再进入拖动，
-    // 避免以前只收起气泡、拖动事件被吞掉导致图标拖不动。
-    void api.hudAction("drag").catch((err) => console.error("hud drag failed", err));
+  const moveHudPointerDrag = (e: React.PointerEvent) => {
+    const p = hudPointerRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    void api.hudDragMove().catch(() => {});
   };
+
+  const endHudPointerDrag = (e: React.PointerEvent) => {
+    const p = hudPointerRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    hudPointerRef.current = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    void api
+      .hudDragEnd()
+      .then((next) => {
+        hudDragRef.current = false;
+        draggingRef.current = false;
+        setDragging(false);
+        setLayout(next);
+        if (next.mode !== "icon") return;
+        if (next.expanded) {
+          if (bubblePinnedRef.current) {
+            const ae = document.activeElement as HTMLElement | null;
+            if (!ae || !ae.closest("[data-testid=hud-bubble]")) {
+              // 拖动时输入框失焦：解除钉住并恢复默认不抢焦点。
+              bubblePinnedRef.current = false;
+              void api.hudInputFocus(false).catch(() => {});
+              revealBubble(1600);
+            }
+          } else {
+            revealBubble(4000);
+          }
+        } else if (bubbleOpenRef.current) {
+          // 单击图标收起气泡：后端已经缩窗，这里只同步前端状态，不再回调后端。
+          if (bubbleTimerRef.current !== null) {
+            window.clearTimeout(bubbleTimerRef.current);
+            bubbleTimerRef.current = null;
+          }
+          bubbleOpenRef.current = false;
+          bubblePinnedRef.current = false;
+          bubbleAnimRef.current += 1;
+          setBubblePresent(false);
+          setBubblePhase("enter");
+          void api.hudInputFocus(false).catch(() => {});
+        }
+      })
+      .catch((err) => {
+        console.error("hud drag end failed", err);
+        hudDragRef.current = false;
+        draggingRef.current = false;
+        setDragging(false);
+      });
+  };
+
+  const dragPointerProps = (action: HudDragAction) => ({
+    onPointerDown: (e: React.PointerEvent) => startHudPointerDrag(e, action),
+    onPointerMove: moveHudPointerDrag,
+    onPointerUp: endHudPointerDrag,
+    onPointerCancel: endHudPointerDrag,
+    onLostPointerCapture: (e: React.PointerEvent) => {
+      const p = hudPointerRef.current;
+      if (p && p.pointerId === e.pointerId) endHudPointerDrag(e);
+    },
+  });
 
   const openContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -461,12 +585,22 @@ export function Hud() {
         data-testid="hud-bubble"
         data-phase={bubblePhase}
         className={cn(
-          "hud-bubble relative flex h-full min-w-0 flex-1 flex-col justify-center gap-0.5 overflow-hidden rounded-[22px] border px-3.5 py-1.5 text-left text-[#1c1c28] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]",
+          "hud-bubble relative flex h-full min-w-0 flex-1 flex-col justify-center overflow-hidden rounded-[22px] border px-3 py-2 text-left text-[#1c1c28] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]",
           surfaceGlass ? "border-[rgba(255,255,255,0.65)]" : "border-[rgba(28,28,40,0.10)]",
           bubblePhase === "enter" && "hud-bubble-enter",
           bubblePhase === "open" && "hud-bubble-pop",
           bubblePhase === "out" && "hud-bubble-out",
         )}
+        {...dragPointerProps("drag_bubble")}
+        onFocusCapture={pinBubble}
+        onBlurCapture={(e) => {
+          if (hudDragRef.current) return;
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            unpinBubble();
+            // 焦点离开气泡后立刻恢复 HUD 默认的“不抢焦点”样式，不必等气泡自动收起。
+            void api.hudInputFocus(false).catch(() => {});
+          }
+        }}
         style={
           {
             ...glassSurfaceStyle,
@@ -477,40 +611,53 @@ export function Hud() {
       >
         {backdropNode}
         {tintNode}
-        <div className="relative z-[1] flex min-w-0 flex-col justify-center gap-0.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            <span className={cn("size-2 shrink-0 rounded-full", TONE_DOT[tone])} />
-            <span data-testid="hud-bubble-status" className={cn("text-[11.5px] font-semibold leading-tight", TONE_TEXT[tone])}>
-              {meta.label}
-            </span>
-            {prefs.showLevel && (
-              <span data-testid="hud-bubble-level" className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-[rgba(28,28,40,0.68)]">
-                {levelNode(true)}
+        <div className="relative z-[1] flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-1">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span className={cn("size-2 shrink-0 rounded-full", TONE_DOT[tone])} />
+              <span data-testid="hud-bubble-status" className={cn("text-[11.5px] font-semibold leading-tight", TONE_TEXT[tone])}>
+                {meta.label}
               </span>
+              {prefs.showLevel && (
+                <span data-testid="hud-bubble-level" className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-[rgba(28,28,40,0.68)]">
+                  {levelNode(true)}
+                </span>
+              )}
+            </div>
+            {prefs.showTask && (
+              <div data-testid="hud-bubble-task" className="line-clamp-1 break-words text-[12px] leading-tight font-medium text-[#1c1c28]">
+                {snap.task || "—"}
+              </div>
+            )}
+            {prefs.showAction && (
+              <div data-testid="hud-bubble-action" className="line-clamp-1 break-words text-[10.5px] leading-tight text-[rgba(28,28,40,0.68)]">
+                {(() => {
+                  const key = snap.hook?.lastKey;
+                  const age = snap.hook?.lastKeyMs ? Date.now() - snap.hook.lastKeyMs : Number.POSITIVE_INFINITY;
+                  if (key && age >= 0 && age < 2000) {
+                    return (
+                      <span className="text-[#0a7d4f]">
+                        按键 {key.name}
+                        {key.down ? "↓" : "↑"} · {KEY_EVENT_LABEL[key.event] ?? key.event}
+                      </span>
+                    );
+                  }
+                  return snap.lastAction || "—";
+                })()}
+              </div>
+            )}
+            {(snap.queued ?? []).length > 0 && (
+              <div data-testid="hud-bubble-queue" className="truncate text-[10px] leading-tight font-medium text-[#2563eb]">
+                排队 {snap.queued.length} 条：{snap.queued.join(" → ")}
+              </div>
             )}
           </div>
-          {prefs.showTask && (
-            <div data-testid="hud-bubble-task" className="whitespace-normal break-words text-[12px] leading-tight font-medium text-[#1c1c28]">
-              {snap.task || "—"}
-            </div>
-          )}
-          {prefs.showAction && (
-            <div data-testid="hud-bubble-action" className="whitespace-normal break-words text-[10.5px] leading-tight text-[rgba(28,28,40,0.68)]">
-              {(() => {
-                const key = snap.hook?.lastKey;
-                const age = snap.hook?.lastKeyMs ? Date.now() - snap.hook.lastKeyMs : Number.POSITIVE_INFINITY;
-                if (key && age >= 0 && age < 2000) {
-                  return (
-                    <span className="text-[#0a7d4f]">
-                      按键 {key.name}
-                      {key.down ? "↓" : "↑"} · {KEY_EVENT_LABEL[key.event] ?? key.event}
-                    </span>
-                  );
-                }
-                return snap.lastAction || "—";
-              })()}
-            </div>
-          )}
+          <CommandInput
+            variant="hud"
+            hudFocus
+            inputTestId="hud-command-input"
+            buttonTestId="hud-command-send"
+          />
         </div>
       </div>
     ) : null;
@@ -533,7 +680,7 @@ export function Hud() {
             {bubbleNode}
             <div
               data-testid="hud-icon-cell"
-              onMouseDown={onIconMouseDown}
+              {...dragPointerProps("drag")}
               onDoubleClick={() => !prefs.mouseThrough && void api.hudAction("show_main").catch(() => {})}
               onContextMenu={openContextMenu}
               className="relative flex h-full shrink-0 cursor-grab items-center justify-center active:cursor-grabbing"
@@ -546,7 +693,7 @@ export function Hud() {
           <>
             <div
               data-testid="hud-icon-cell"
-              onMouseDown={onIconMouseDown}
+              {...dragPointerProps("drag")}
               onDoubleClick={() => !prefs.mouseThrough && void api.hudAction("show_main").catch(() => {})}
               onContextMenu={openContextMenu}
               className="relative flex h-full shrink-0 cursor-grab items-center justify-center active:cursor-grabbing"
@@ -583,7 +730,7 @@ export function Hud() {
         <div
           data-testid="hud-capsule"
           data-state={tone}
-          onMouseDown={onBarMouseDown}
+          {...dragPointerProps("drag")}
           onContextMenu={openContextMenu}
           onDoubleClick={() => !prefs.mouseThrough && void api.hudAction("show_main").catch(() => {})}
           className={cn(
@@ -604,6 +751,11 @@ export function Hud() {
             {prefs.showAction && (
               <span data-testid="hud-action" data-fit-shrink="true" className="min-w-0 shrink truncate whitespace-nowrap text-[11px] text-[rgba(28,28,40,0.68)]">
                 {snap.lastAction || "—"}
+              </span>
+            )}
+            {(snap.queued ?? []).length > 0 && (
+              <span data-testid="hud-queue-count" className="shrink-0 rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#2563eb]">
+                +{snap.queued.length} 排队
               </span>
             )}
             {prefs.showLevel && levelNode(true)}

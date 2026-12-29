@@ -1131,12 +1131,19 @@ impl Agent {
         let auto_listening = open && mic_on && self.paused.is_none() && self.auto_ready();
         // 保留字段兼容前端/基准：执行期间持续监听，不再有“任务中暂停监听”的状态。
         let auto_suspended = false;
+        let queued: Vec<String> = self
+            .queued_said
+            .iter()
+            .take(5)
+            .map(|q| clip(&Self::queued_words(&q.words), 24))
+            .collect();
         crate::gui::Snapshot {
             alive: true,
             session_open: open,
             status,
             task,
             last_action,
+            queued,
             provider: self.cfg.provider.label(),
             model: self.cfg.provider.model.clone(),
             effort: self.cfg.provider.effort.clone(),
@@ -1186,6 +1193,7 @@ impl Agent {
             Cmd::Stop => self.gui_stop(),
             Cmd::Pause => self.gui_pause(),
             Cmd::Muted(m) => self.set_auto_muted(m),
+            Cmd::Text(text) => self.gui_text(text),
             Cmd::Quit => {
                 self.generation.fetch_add(1, Ordering::Relaxed);
                 self.talks.clear();
@@ -1210,6 +1218,25 @@ impl Agent {
         self.open_session();
         if self.session.is_some() {
             say!("{}", if execute { "▶ 开始执行（面板）" } else { "▶ 开始演练（面板，仅记录）" });
+        }
+    }
+
+    /// 图形界面文字指令：送进和自动监听转写完全相同的队列 / 本地快车道。
+    /// - 空输入直接忽略；
+    /// - 会话未开始时按当前模式打开（默认演练，点过“开始执行”后为真实执行）；
+    /// - 执行中继续打字会排队，“停”或改口会打断当前任务并清空队列；
+    /// - 不在日志里写明文指令。
+    fn gui_text(&mut self, text: String) {
+        let words = text.trim();
+        if words.is_empty() {
+            return;
+        }
+        self.log.ev("text_submit", json!({"chars": words.chars().count(), "session": self.session.is_some()}));
+        if self.session.is_none() {
+            self.open_session();
+        }
+        if self.session.is_some() {
+            self.on_auto_said(words, Instant::now());
         }
     }
 
